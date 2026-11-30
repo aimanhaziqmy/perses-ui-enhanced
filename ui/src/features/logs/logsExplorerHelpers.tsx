@@ -1,7 +1,7 @@
 import { Box } from '@mui/material';
 
 import type { HistogramGroupBy, LogLevel, VictoriaLogHitBucket } from '@/lib/api/logs';
-import { formatBucketTimeLabel } from '@/lib/api/logs';
+import { formatBucketTimeLabel, sanitizeLogsQLFieldName } from '@/lib/api/logs';
 import type { NormalizedLogEntry } from './api/logDatasource';
 
 export interface QueryTabState {
@@ -70,6 +70,7 @@ export interface LogsExplorerPrefs {
   drawerSize: 'small' | 'medium' | 'large';
   showChart: boolean;
   histogramGroupBy: HistogramGroupBy;
+  fieldsSidebarOpen?: boolean;
 }
 
 export const LOGS_EXPLORER_PREFS_STORAGE_KEY = 'perses_logs_explorer_prefs_v1';
@@ -103,7 +104,7 @@ export function loadLogsExplorerPrefs(storage?: Storage | null): LogsExplorerPre
     const parsed = JSON.parse(raw) as Partial<Record<keyof LogsExplorerPrefs, unknown>>;
     if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_LOGS_EXPLORER_PREFS };
 
-    return {
+    const nextPrefs: LogsExplorerPrefs = {
       useUtc: typeof parsed.useUtc === 'boolean' ? parsed.useUtc : DEFAULT_LOGS_EXPLORER_PREFS.useUtc,
       displayMode:
         parsed.displayMode === 'original' || parsed.displayMode === 'table'
@@ -124,12 +125,14 @@ export function loadLogsExplorerPrefs(storage?: Storage | null): LogsExplorerPre
           : DEFAULT_LOGS_EXPLORER_PREFS.drawerSize,
       showChart: typeof parsed.showChart === 'boolean' ? parsed.showChart : DEFAULT_LOGS_EXPLORER_PREFS.showChart,
       histogramGroupBy:
-        parsed.histogramGroupBy === 'level' ||
-        parsed.histogramGroupBy === 'container' ||
-        parsed.histogramGroupBy === 'stream'
-          ? parsed.histogramGroupBy
+        typeof parsed.histogramGroupBy === 'string' && sanitizeLogsQLFieldName(parsed.histogramGroupBy)
+          ? sanitizeLogsQLFieldName(parsed.histogramGroupBy)
           : DEFAULT_LOGS_EXPLORER_PREFS.histogramGroupBy,
     };
+    if (typeof parsed.fieldsSidebarOpen === 'boolean') {
+      nextPrefs.fieldsSidebarOpen = parsed.fieldsSidebarOpen;
+    }
+    return nextPrefs;
   } catch {
     return { ...DEFAULT_LOGS_EXPLORER_PREFS };
   }

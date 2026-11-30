@@ -62,6 +62,7 @@ export interface LogDetailDrawerProps {
   onChangeTab: (tab: 'table' | 'json') => void;
   onCopyJson: () => void;
   onAppendFieldFilter: (field: string, value: string) => void;
+  onExcludeFilter: (field: string, value: string) => void;
 }
 
 export function LogDetailDrawer({
@@ -77,6 +78,7 @@ export function LogDetailDrawer({
   onChangeTab,
   onCopyJson,
   onAppendFieldFilter,
+  onExcludeFilter,
 }: LogDetailDrawerProps) {
   const theme = useTheme();
 
@@ -290,15 +292,26 @@ export function LogDetailDrawer({
                             <Box component="span" sx={{ minWidth: 0, flex: 1, overflowWrap: 'anywhere' }}>
                               {String(v)}
                             </Box>
-                            <Tooltip title={`Filter by ${k}:="${String(v)}"`}>
-                              <Chip
-                                size="small"
-                                label="+ filter"
-                                variant="outlined"
-                                onClick={() => onAppendFieldFilter(k, String(v))}
-                                sx={{ height: 20, fontSize: 10.5, cursor: 'pointer', flexShrink: 0 }}
-                              />
-                            </Tooltip>
+                            <Stack direction="row" spacing={0.5} alignItems="center" sx={{ flexShrink: 0 }}>
+                              <Tooltip title={`Include ${k}:="${String(v)}"`}>
+                                <Chip
+                                  size="small"
+                                  label="+"
+                                  variant="outlined"
+                                  onClick={() => onAppendFieldFilter(k, String(v))}
+                                  sx={{ height: 20, minWidth: 26, fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                                />
+                              </Tooltip>
+                              <Tooltip title={`Exclude NOT ${k}:="${String(v)}"`}>
+                                <Chip
+                                  size="small"
+                                  label="-"
+                                  variant="outlined"
+                                  onClick={() => onExcludeFilter(k, String(v))}
+                                  sx={{ height: 20, minWidth: 26, fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                                />
+                              </Tooltip>
+                            </Stack>
                           </Stack>
                         </TableCell>
                       </TableRow>

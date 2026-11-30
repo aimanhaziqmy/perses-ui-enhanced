@@ -1,15 +1,31 @@
-import { Box, Chip, Collapse, Stack, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material';
+import {
+  Box,
+  Button,
+  Chip,
+  Collapse,
+  InputAdornment,
+  MenuItem,
+  MenuList,
+  Popover,
+  Stack,
+  TextField,
+  ToggleButton,
+  ToggleButtonGroup,
+  Typography,
+} from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { EChart, useChartsTheme } from '@perses-dev/components';
 import { BarChart } from 'echarts/charts';
 import { GridComponent, TooltipComponent } from 'echarts/components';
 import * as echarts from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
+import ChevronDown from 'mdi-material-ui/ChevronDown';
+import Magnify from 'mdi-material-ui/Magnify';
 import type React from 'react';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 
 import type { HistogramGroupBy, LogLevel, VictoriaLogGroupHitBucket, VictoriaLogHitBucket } from '@/lib/api/logs';
-import { ALL_LOG_LEVELS, formatBucketTimeLabel } from '@/lib/api/logs';
+import { ALL_LOG_LEVELS, formatBucketTimeLabel, resolveHistogramGroupField } from '@/lib/api/logs';
 
 echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer]);
 
@@ -90,6 +106,7 @@ export interface LogsHistogramChartProps {
   groupSeriesKeys?: string[];
   groupBy: HistogramGroupBy;
   onChangeGroupBy: (next: HistogramGroupBy) => void;
+  discoveredFields?: string[];
   levelTotals: Record<LogLevel, number>;
   maxBucketCount: number;
   startLabel: string;
@@ -100,12 +117,21 @@ export interface LogsHistogramChartProps {
   onZoomToBucket: (bucket: { timestamp: string; endTimestamp: string }) => void;
 }
 
+const DEFAULT_GROUP_FIELDS = [
+  'kubernetes.container_name',
+  '_stream',
+  'kubernetes.pod_namespace',
+  'kubernetes.pod_name',
+  'level',
+];
+
 export function LogsHistogramChart({
   buckets,
   groupBuckets = [],
   groupSeriesKeys = [],
   groupBy,
   onChangeGroupBy,
+  discoveredFields = DEFAULT_GROUP_FIELDS,
   levelTotals,
   maxBucketCount,
   startLabel,
@@ -118,9 +144,21 @@ export function LogsHistogramChart({
   const theme = useTheme();
   const chartsTheme = useChartsTheme();
   const chartWrapRef = useRef<HTMLDivElement | null>(null);
+  const [groupMenuAnchor, setGroupMenuAnchor] = useState<HTMLElement | null>(null);
+  const [fieldSearch, setFieldSearch] = useState('');
 
-  const isGrouped = groupBy !== 'level';
+  const resolvedGroupField = resolveHistogramGroupField(groupBy);
+  const isGrouped = resolvedGroupField !== null;
   const activeBuckets = isGrouped ? groupBuckets : buckets;
+
+  const selectableFields = useMemo(() => {
+    const merged = new Set<string>([...DEFAULT_GROUP_FIELDS, ...discoveredFields]);
+    if (resolvedGroupField) merged.add(resolvedGroupField);
+    merged.delete('_time');
+    merged.delete('_msg');
+    const q = fieldSearch.trim().toLowerCase();
+    return Array.from(merged).filter((f) => (!q ? true : f.toLowerCase().includes(q)));
+  }, [discoveredFields, fieldSearch, resolvedGroupField]);
   const totalLogs = useMemo(() => {
     if (isGrouped) {
       return groupBuckets.reduce((sum, b) => sum + b.count, 0);
@@ -193,7 +231,7 @@ export function LogsHistogramChart({
                 .slice(0, 10)
                 .map((p) => {
                   const rawName = p.seriesName ?? 'other';
-                  const displayName = groupBy === 'stream' ? formatStreamLabel(rawName) : rawName;
+                  const displayName = resolvedGroupField === '_stream' ? formatStreamLabel(rawName) : rawName;
                   return `<div style="display:flex;justify-content:space-between;gap:14px;align-items:flex-start;line-height:1.5;">
                     <span style="max-width:420px;overflow-wrap:anywhere;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${p.color ?? '#94A3B8'};margin-right:6px;"></span>${escapeHtml(displayName)}</span>
                     <span style="font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;">${Number(p.value ?? 0).toLocaleString()}</span>
@@ -239,7 +277,7 @@ export function LogsHistogramChart({
       },
       series,
     };
-  }, [activeBuckets, buckets, groupBuckets, groupBy, groupSeriesKeys, isGrouped, theme.palette.surface.borderSubtle, theme.palette.text.secondary, useUtc]);
+  }, [activeBuckets, buckets, groupBuckets, groupSeriesKeys, isGrouped, resolvedGroupField, theme.palette.surface.borderSubtle, theme.palette.text.secondary, useUtc]);
 
   const handleChartClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -277,16 +315,80 @@ export function LogsHistogramChart({
           <ToggleButtonGroup
             size="small"
             exclusive
-            value={groupBy}
+            value={isGrouped ? 'field' : 'level'}
             onChange={(_e, val) => {
-              if (val) onChangeGroupBy(val as HistogramGroupBy);
+              if (val === 'level') onChangeGroupBy('level');
             }}
             sx={{ '& .MuiToggleButton-root': { py: 0.2, px: 1, fontSize: 11, textTransform: 'none' } }}
           >
             <ToggleButton value="level">By Level</ToggleButton>
-            <ToggleButton value="container">By Container</ToggleButton>
-            <ToggleButton value="stream">By Stream</ToggleButton>
           </ToggleButtonGroup>
+          <Button
+            size="small"
+            variant={isGrouped ? 'contained' : 'outlined'}
+            color={isGrouped ? 'primary' : 'inherit'}
+            endIcon={<ChevronDown sx={{ fontSize: 15 }} />}
+            onClick={(e) => setGroupMenuAnchor(e.currentTarget)}
+            sx={{
+              py: 0.25,
+              px: 1,
+              fontSize: 11,
+              textTransform: 'none',
+              fontFamily: isGrouped ? 'monospace' : undefined,
+              maxWidth: 230,
+            }}
+          >
+            <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {resolvedGroupField ? `Group By: ${resolvedGroupField}` : 'Group By'}
+            </Box>
+          </Button>
+          <Popover
+            open={Boolean(groupMenuAnchor)}
+            anchorEl={groupMenuAnchor}
+            onClose={() => setGroupMenuAnchor(null)}
+            anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+            PaperProps={{ sx: { width: 270, maxHeight: 340, display: 'flex', flexDirection: 'column' } }}
+          >
+            <Box sx={{ p: 1, borderBottom: `1px solid ${theme.palette.surface.borderSubtle}` }}>
+              <TextField
+                fullWidth
+                size="small"
+                autoFocus
+                placeholder="Search field..."
+                value={fieldSearch}
+                onChange={(e) => setFieldSearch(e.target.value)}
+                InputProps={{
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <Magnify sx={{ fontSize: 15, color: 'text.secondary' }} />
+                    </InputAdornment>
+                  ),
+                  sx: { fontSize: 12, '& input': { py: 0.5 } },
+                }}
+              />
+            </Box>
+            <MenuList dense sx={{ overflowY: 'auto', flex: 1, py: 0.5 }}>
+              {selectableFields.length === 0 ? (
+                <MenuItem disabled sx={{ fontSize: 12 }}>
+                  No matching fields
+                </MenuItem>
+              ) : (
+                selectableFields.map((field) => (
+                  <MenuItem
+                    key={field}
+                    selected={resolvedGroupField === field}
+                    onClick={() => {
+                      onChangeGroupBy(field);
+                      setGroupMenuAnchor(null);
+                    }}
+                    sx={{ fontFamily: 'monospace', fontSize: 12 }}
+                  >
+                    {field}
+                  </MenuItem>
+                ))
+              )}
+            </MenuList>
+          </Popover>
           <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace', fontSize: 11 }}>
             {startLabel} ~ {endLabel}
           </Typography>
@@ -321,7 +423,7 @@ export function LogsHistogramChart({
             <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap">
               {isGrouped
                 ? groupSeriesKeys.slice(0, 8).map((key, idx) => {
-                    const displayLabel = groupBy === 'stream' ? formatStreamLabel(key) : key;
+                    const displayLabel = resolvedGroupField === '_stream' ? formatStreamLabel(key) : key;
                     return (
                       <Stack key={key} direction="row" spacing={0.5} alignItems="center" title={key}>
                         <Box

@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildLogsQLLevelFilter, classifyLogLevel } from '../logs';
+import {
+  buildFieldFilterExpr,
+  buildLogsQLLevelFilter,
+  classifyLogLevel,
+  resolveHistogramGroupField,
+  sanitizeLogsQLFieldName,
+} from '../logs';
 
 describe('logs structured-field level classification & histogram parity', () => {
   afterEach(() => {
@@ -43,5 +49,107 @@ describe('logs structured-field level classification & histogram parity', () => 
     expect(otherFilter).toContain('level:~"(?i)(err|fatal|crit|panic)"');
     expect(otherFilter).not.toContain('_msg:i(');
     expect(otherFilter?.startsWith('NOT ')).toBe(true);
+  });
+
+  it('sanitizes field names and builds include/exclude LogsQL filter expressions', () => {
+    expect(sanitizeLogsQLFieldName('kubernetes.pod_namespace')).toBe('kubernetes.pod_namespace');
+    expect(sanitizeLogsQLFieldName('kubernetes.labels.app.kubernetes.io/name')).toBe(
+      'kubernetes.labels.app.kubernetes.io/name',
+    );
+    expect(sanitizeLogsQLFieldName('bad field; | drop')).toBe('');
+
+    expect(buildFieldFilterExpr('level', 'error')).toBe('level:="error"');
+    expect(buildFieldFilterExpr('level', 'a"b', true)).toBe('NOT level:="a\\"b"');
+    expect(buildFieldFilterExpr('bad field', 'x')).toBe('');
+
+    expect(resolveHistogramGroupField('level')).toBeNull();
+    expect(resolveHistogramGroupField('container')).toBe('kubernetes.container_name');
+    expect(resolveHistogramGroupField('stream')).toBe('_stream');
+    expect(resolveHistogramGroupField('kubernetes.pod_namespace')).toBe('kubernetes.pod_namespace');
+  });
+
+  it('supports arbitrary sanitized fields in queryVictoriaLogsFieldHistogram and field discovery APIs', async () => {
+    const capturedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: RequestInfo | URL) => {
+        const url = String(input);
+        capturedUrls.push(url);
+        if (url.includes('/select/logsql/field_names')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ values: [{ value: 'kubernetes.pod_namespace', hits: 42 }] }), {
+              status: 200,
+            }),
+          );
+        }
+        if (url.includes('/select/logsql/field_values')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ values: [{ value: 'team-a', hits: 30 }] }), { status: 200 }),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              hits: [
+                {
+                  fields: { 'kubernetes.pod_namespace': 'team-a' },
+                  timestamps: ['2026-11-18T17:01:41Z'],
+                  values: [12],
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }),
+    );
+    vi.resetModules();
+
+    const target = {
+      scope: 'global' as const,
+      name: 'victorialogs',
+      pluginKind: 'VictoriaLogsDatasource',
+      displayName: 'VictoriaLogs',
+      isDefault: true,
+    };
+    const {
+      queryVictoriaLogsFieldHistogram,
+      queryVictoriaLogsFieldNames,
+      queryVictoriaLogsFieldValues,
+    } = await import('../logs');
+
+    const hist = await queryVictoriaLogsFieldHistogram(
+      '*',
+      '2026-11-18T17:01:41.000Z',
+      '2026-11-18T17:01:42.000Z',
+      1,
+      target,
+      'kubernetes.pod_namespace',
+    );
+    expect(hist.seriesKeys).toEqual(['team-a']);
+    expect(hist.buckets[0].groups['team-a']).toBe(12);
+
+    await expect(
+      queryVictoriaLogsFieldHistogram(
+        '*',
+        '2026-11-18T17:01:41.000Z',
+        '2026-11-18T17:01:42.000Z',
+        1,
+        target,
+        'bad field; drop',
+      ),
+    ).rejects.toThrow(/Invalid VictoriaLogs field name/);
+
+    const names = await queryVictoriaLogsFieldNames('*', '2026-11-18T17:01:41.000Z', '2026-11-18T17:01:42.000Z', target);
+    expect(names).toEqual([{ value: 'kubernetes.pod_namespace', hits: 42 }]);
+
+    const values = await queryVictoriaLogsFieldValues(
+      '*',
+      'kubernetes.pod_namespace',
+      '2026-11-18T17:01:41.000Z',
+      '2026-11-18T17:01:42.000Z',
+      target,
+    );
+    expect(values).toEqual([{ value: 'team-a', hits: 30 }]);
   });
 });

@@ -117,6 +117,28 @@ export function injectLogsQLFilter(baseQuery: string, filterExpr: string | null)
   return pipePart ? `${nextFilter} ${pipePart}` : nextFilter;
 }
 
+const SAFE_LOGSQL_FIELD_NAME_RE = /^[a-zA-Z0-9_.\-/@]+$/;
+
+export function sanitizeLogsQLFieldName(field: string): string {
+  const trimmed = String(field ?? '').trim();
+  if (!trimmed || !SAFE_LOGSQL_FIELD_NAME_RE.test(trimmed)) {
+    return '';
+  }
+  return trimmed;
+}
+
+export function escapeLogsQLValue(value: string): string {
+  return String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+export function buildFieldFilterExpr(field: string, value: string, exclude = false): string {
+  const safeField = sanitizeLogsQLFieldName(field);
+  if (!safeField) return '';
+  const escapedVal = escapeLogsQLValue(value);
+  const expr = `${safeField}:="${escapedVal}"`;
+  return exclude ? `NOT ${expr}` : expr;
+}
+
 export function hasCustomLimitOrTransformPipe(query: string): boolean {
   const { pipePart } = splitFirstUnquotedPipe(query.trim() || '*');
   if (!pipePart) return false;
@@ -376,7 +398,103 @@ export async function queryVictoriaLogsHits(
   });
 }
 
-export type HistogramGroupBy = 'level' | 'container' | 'stream';
+export type HistogramGroupBy = 'level' | (string & {});
+
+export function resolveHistogramGroupField(groupBy: HistogramGroupBy): string | null {
+  if (groupBy === 'level') return null;
+  if (groupBy === 'container') return 'kubernetes.container_name';
+  if (groupBy === 'stream') return '_stream';
+  return sanitizeLogsQLFieldName(groupBy) || '_stream';
+}
+
+export interface VictoriaLogFieldItem {
+  value: string;
+  hits: number;
+}
+
+export async function queryVictoriaLogsFieldNames(
+  query: string,
+  startIso: string,
+  endIso: string,
+  target: DatasourceTarget | string,
+  signal?: AbortSignal,
+): Promise<VictoriaLogFieldItem[]> {
+  const params = new URLSearchParams({
+    query: query.trim() || '*',
+    start: startIso,
+    end: endIso,
+  });
+  const basePath = toProxyBasePath(target);
+  const url = `${basePath}/select/logsql/field_names?${params.toString()}`;
+  const res = await persesFetchFn(url, {
+    method: 'GET',
+    credentials: 'include',
+    signal,
+    headers: { Accept: 'application/json' },
+  });
+  if (res.status === 401) {
+    throw new UnauthorizedError('Session expired while fetching VictoriaLogs field names');
+  }
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`VictoriaLogs field_names HTTP ${res.status}: ${body || res.statusText}`);
+  }
+  const payload = (await res.json()) as {
+    values?: Array<{ value?: string; hits?: number }>;
+  };
+  return (payload.values ?? [])
+    .filter((item): item is { value: string; hits?: number } => typeof item?.value === 'string' && item.value.trim().length > 0)
+    .map((item) => ({
+      value: item.value.trim(),
+      hits: Math.max(0, Number(item.hits ?? 0) || 0),
+    }))
+    .sort((a, b) => b.hits - a.hits || a.value.localeCompare(b.value));
+}
+
+export async function queryVictoriaLogsFieldValues(
+  query: string,
+  field: string,
+  startIso: string,
+  endIso: string,
+  target: DatasourceTarget | string,
+  limit = 20,
+  signal?: AbortSignal,
+): Promise<VictoriaLogFieldItem[]> {
+  const safeField = sanitizeLogsQLFieldName(field);
+  if (!safeField) return [];
+  const params = new URLSearchParams({
+    query: query.trim() || '*',
+    field: safeField,
+    start: startIso,
+    end: endIso,
+    limit: String(Math.max(1, limit)),
+  });
+  const basePath = toProxyBasePath(target);
+  const url = `${basePath}/select/logsql/field_values?${params.toString()}`;
+  const res = await persesFetchFn(url, {
+    method: 'GET',
+    credentials: 'include',
+    signal,
+    headers: { Accept: 'application/json' },
+  });
+  if (res.status === 401) {
+    throw new UnauthorizedError('Session expired while fetching VictoriaLogs field values');
+  }
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`VictoriaLogs field_values HTTP ${res.status}: ${body || res.statusText}`);
+  }
+  const payload = (await res.json()) as {
+    values?: Array<{ value?: string; hits?: number }>;
+  };
+  return (payload.values ?? [])
+    .filter((item): item is { value: string; hits?: number } => typeof item?.value === 'string')
+    .map((item) => ({
+      value: item.value,
+      hits: Math.max(0, Number(item.hits ?? 0) || 0),
+    }))
+    .sort((a, b) => b.hits - a.hits || a.value.localeCompare(b.value));
+}
 
 export interface VictoriaLogGroupHitBucket {
   timestamp: string;
@@ -392,18 +510,22 @@ export async function queryVictoriaLogsFieldHistogram(
   endIso: string,
   stepSeconds: number,
   target: DatasourceTarget | string,
-  field: 'kubernetes.container_name' | '_stream',
+  field: string,
   fieldsLimit = 10,
   signal?: AbortSignal,
   useUtc = false,
 ): Promise<{ buckets: VictoriaLogGroupHitBucket[]; seriesKeys: string[] }> {
+  const safeField = sanitizeLogsQLFieldName(field);
+  if (!safeField) {
+    throw new Error(`Invalid VictoriaLogs field name: ${field}`);
+  }
   const safeStep = Math.max(1, stepSeconds);
   const params = new URLSearchParams({
     query: query.trim() || '*',
     start: startIso,
     end: endIso,
     step: `${safeStep}s`,
-    field,
+    field: safeField,
     fields_limit: String(fieldsLimit),
   });
   const basePath = toProxyBasePath(target);
@@ -429,7 +551,7 @@ export async function queryVictoriaLogsFieldHistogram(
   const totalsByKey = new Map<string, number>();
 
   for (const series of payload.hits ?? []) {
-    const rawVal = series.fields?.[field]?.trim() || 'other';
+    const rawVal = series.fields?.[safeField]?.trim() || 'other';
     const key = rawVal === '{}' ? 'other' : rawVal;
     const tsList = series.timestamps ?? [];
     const valList = series.values ?? [];

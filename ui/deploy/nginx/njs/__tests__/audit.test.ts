@@ -109,6 +109,31 @@ describe('nginx njs gateway enforcement (audit.js)', () => {
     );
     expect(vlPost.bodyModified).toBe(true);
     expect(decodeURIComponent(vlPost.body)).toContain('kubernetes.pod_namespace:~"^(team-a)$"');
+    expect(vlPost.uri).toBe('/proxy/globaldatasources/vl/select/logsql/query_range');
+
+    const vlFieldNames = rewriteProxyTarget(
+      '/proxy/globaldatasources/vl/select/logsql/field_names?start=2026-11-18T00:00:00Z&end=2026-11-18T01:00:00Z',
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(decodeURIComponent(vlFieldNames.uri)).toContain('query=kubernetes.pod_namespace:~"^(team-a|team-b)$"');
+
+    const vlFieldValues = rewriteProxyTarget(
+      '/proxy/globaldatasources/vl/select/logsql/field_values?field=level',
+      'GET',
+      '',
+      ['team-a'],
+    );
+    expect(decodeURIComponent(vlFieldValues.uri)).toContain('query=kubernetes.pod_namespace:~"^(team-a)$"');
+
+    const vlFacets = rewriteProxyTarget(
+      '/proxy/globaldatasources/vl/select/logsql/facets',
+      'GET',
+      '',
+      ['team-a'],
+    );
+    expect(decodeURIComponent(vlFacets.uri)).toContain('query=kubernetes.pod_namespace:~"^(team-a)$"');
 
     const promLabels = rewriteProxyTarget(
       '/proxy/globaldatasources/vm/api/v1/label/pod/values',

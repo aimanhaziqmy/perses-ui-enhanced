@@ -4,14 +4,17 @@ import {
   Button,
   Card,
   CardContent,
+  Checkbox,
   Chip,
   CircularProgress,
   FormControl,
   FormControlLabel,
   IconButton,
+  InputAdornment,
   ListSubheader,
   Menu,
   MenuItem,
+  Popover,
   Select,
   Stack,
   Switch,
@@ -38,8 +41,10 @@ import Close from 'mdi-material-ui/Close';
 import DeleteSweep from 'mdi-material-ui/DeleteSweep';
 import Download from 'mdi-material-ui/Download';
 import History from 'mdi-material-ui/History';
+import Magnify from 'mdi-material-ui/Magnify';
 import PencilOutline from 'mdi-material-ui/PencilOutline';
 import Plus from 'mdi-material-ui/Plus';
+import TableColumn from 'mdi-material-ui/TableColumn';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -56,13 +61,16 @@ import type {
 import {
   ALL_LOG_LEVELS,
   DEFAULT_LOG_PRESETS,
+  buildFieldFilterExpr,
   buildLogsQLLevelFilter,
   fetchLogPresetsConfig,
   fetchVictoriaLogsChunked,
   hasCustomLimitOrTransformPipe,
   injectLogsQLFilter,
   queryVictoriaLogsFieldHistogram,
+  queryVictoriaLogsFieldNames,
   queryVictoriaLogsLevelHistogram,
+  resolveHistogramGroupField,
   saveLogPresetsConfig,
   setLocalLogPresets,
 } from '@/lib/api/logs';
@@ -78,8 +86,17 @@ import { exportRawJsonlLinesToFile, exportRecordsToFile } from '@/lib/export/exp
 import { VictoriaLogsBrandIcon } from '@/components/ui/BrandIcons';
 import { LogDetailDrawer } from './LogDetailDrawer';
 import { LogsHistogramChart } from './LogsHistogramChart';
+import { LogsFieldsSidebar } from './components/LogsFieldsSidebar';
 import { LogsPresetDialogs } from './components/LogsPresetDialogs';
 import { QueryHistoryDrawer } from './components/QueryHistoryDrawer';
+import {
+  loadTableColumns,
+  mergeDiscoveredFields,
+  readEntryFieldValue,
+  resetTableColumns,
+  saveTableColumns,
+  toggleTableColumn,
+} from './fieldDiscovery';
 import { MAX_LIVE_BUFFER_LINES, useLiveTail } from './hooks/useLiveTail';
 import { useLogTabs } from './hooks/useLogTabs';
 import {
@@ -131,7 +148,11 @@ export function LogsExplorerView({
   const [executedNonce, setExecutedNonce] = useState<number>(1);
   const [useUtc, setUseUtc] = useState<boolean>(initialPrefs.useUtc);
   const [showChart, setShowChart] = useState<boolean>(initialPrefs.showChart);
+  const [fieldsSidebarOpen, setFieldsSidebarOpen] = useState<boolean>(initialPrefs.fieldsSidebarOpen ?? true);
   const [displayMode, setDisplayMode] = useState<'original' | 'table'>(initialPrefs.displayMode);
+  const [tableColumns, setTableColumns] = useState<string[]>(() => loadTableColumns(''));
+  const [columnsAnchorEl, setColumnsAnchorEl] = useState<HTMLElement | null>(null);
+  const [columnsSearch, setColumnsSearch] = useState<string>('');
   const [lineBreak, setLineBreak] = useState<boolean>(initialPrefs.lineBreak);
   const [showLineNum, setShowLineNum] = useState<boolean>(initialPrefs.showLineNum);
   const [showLogTime, setShowLogTime] = useState<boolean>(initialPrefs.showLogTime);
@@ -279,6 +300,7 @@ export function LogsExplorerView({
   const spanSeconds = Math.max(1, Math.round((endDate.getTime() - startDate.getTime()) / 1000));
   const stepSeconds = Math.max(1, Math.round(spanSeconds / 50));
   const [histogramGroupBy, setHistogramGroupBy] = useState<HistogramGroupBy>(initialPrefs.histogramGroupBy);
+  const resolvedHistogramField = resolveHistogramGroupField(histogramGroupBy);
 
   useEffect(() => {
     saveLogsExplorerPrefs({
@@ -291,8 +313,13 @@ export function LogsExplorerView({
       drawerSize,
       showChart,
       histogramGroupBy,
+      fieldsSidebarOpen,
     });
-  }, [useUtc, displayMode, lineBreak, showLineNum, showLogTime, rowsPerPage, drawerSize, showChart, histogramGroupBy]);
+  }, [useUtc, displayMode, lineBreak, showLineNum, showLogTime, rowsPerPage, drawerSize, showChart, histogramGroupBy, fieldsSidebarOpen]);
+
+  useEffect(() => {
+    setTableColumns(loadTableColumns(selectedTargetKey));
+  }, [selectedTargetKey]);
 
   useEffect(() => {
     if (liveMode || !logsResult || cursorStack.length > 0 || !selectedTargetKey) return;
@@ -313,7 +340,7 @@ export function LogsExplorerView({
     Error
   >({
     queryKey: queryKeys.logsGroupHistogram(
-      histogramGroupBy,
+      resolvedHistogramField ?? histogramGroupBy,
       selectedTargetKey,
       activeTab.id,
       effectiveQuery,
@@ -329,11 +356,33 @@ export function LogsExplorerView({
         endDate.toISOString(),
         stepSeconds,
         activeTarget!,
-        histogramGroupBy === 'container' ? 'kubernetes.container_name' : '_stream',
+        resolvedHistogramField ?? '_stream',
         10,
         signal,
+        useUtc,
       ),
-    enabled: Boolean(activeTarget) && histogramGroupBy !== 'level',
+    enabled: Boolean(activeTarget) && resolvedHistogramField !== null,
+  });
+
+  const { data: remoteFieldNames = [], isFetching: loadingFieldNames } = useQuery({
+    queryKey: queryKeys.logsFieldNames(
+      selectedTargetKey,
+      effectiveQuery,
+      startDate.toISOString(),
+      endDate.toISOString(),
+      executedNonce,
+    ),
+    queryFn: ({ signal }) =>
+      queryVictoriaLogsFieldNames(
+        effectiveQuery,
+        startDate.toISOString(),
+        endDate.toISOString(),
+        activeTarget!,
+        signal,
+      ),
+    enabled: Boolean(activeTarget) && !liveMode,
+    staleTime: 15_000,
+    retry: false,
   });
 
   const { data: histogramData } = useQuery<{ buckets: VictoriaLogHitBucket[]; stacked: boolean }, Error>({
@@ -385,6 +434,15 @@ export function LogsExplorerView({
   const entries: NormalizedLogEntry[] = useMemo(
     () => (liveMode ? liveEntries : (logsResult?.entries ?? [])),
     [liveMode, liveEntries, logsResult?.entries],
+  );
+
+  const { coreFields, contextFields } = useMemo(
+    () => mergeDiscoveredFields(remoteFieldNames, entries),
+    [remoteFieldNames, entries],
+  );
+  const allDiscoveredFieldNames = useMemo(
+    () => [...coreFields, ...contextFields].map((f) => f.name),
+    [coreFields, contextFields],
   );
   const pagedEntries = useMemo(() => {
     if (liveMode) return entries;
@@ -499,9 +557,9 @@ export function LogsExplorerView({
     setExpandedRows((prev) => ({ ...prev, [globalIdx]: !prev[globalIdx] }));
   };
 
-  const appendFieldFilter = (field: string, value: string) => {
-    const escaped = String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    const expr = `${field}:="${escaped}"`;
+  const applyFieldFilter = (field: string, value: string, exclude: boolean) => {
+    const expr = buildFieldFilterExpr(field, value, exclude);
+    if (!expr) return;
     const nextQuery = injectLogsQLFilter(activeTab.query, expr);
     updateActiveTab({ query: nextQuery });
     setDebouncedQuery(nextQuery);
@@ -509,6 +567,25 @@ export function LogsExplorerView({
     setPage(0);
     setSelectedLogIndex(null);
     setExecutedNonce((n) => n + 1);
+  };
+
+  const appendFieldFilter = (field: string, value: string) => {
+    applyFieldFilter(field, value, false);
+  };
+
+  const excludeFieldFilter = (field: string, value: string) => {
+    applyFieldFilter(field, value, true);
+  };
+
+  const handleToggleTableColumn = (field: string) => {
+    setTableColumns((prev) => {
+      const next = toggleTableColumn(prev, field);
+      return saveTableColumns(selectedTargetKey, next);
+    });
+  };
+
+  const handleResetTableColumns = () => {
+    setTableColumns(resetTableColumns(selectedTargetKey));
   };
 
   const oldestEntryTs = entries.length > 0 ? String(entries[entries.length - 1].timestamp ?? '').trim() : '';
@@ -1115,6 +1192,7 @@ export function LogsExplorerView({
             groupSeriesKeys={groupHistogramData?.seriesKeys}
             groupBy={histogramGroupBy}
             onChangeGroupBy={setHistogramGroupBy}
+            discoveredFields={allDiscoveredFieldNames}
             levelTotals={levelTotals}
             maxBucketCount={maxBucketCount}
             startLabel={formatFullTs(startDate, useUtc)}
@@ -1145,6 +1223,15 @@ export function LogsExplorerView({
           }}
         >
           <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap">
+            <Button
+              size="small"
+              variant={fieldsSidebarOpen ? 'contained' : 'outlined'}
+              color={fieldsSidebarOpen ? 'primary' : 'inherit'}
+              onClick={() => setFieldsSidebarOpen((prev) => !prev)}
+              sx={{ py: 0.35, px: 1.25, fontSize: 12 }}
+            >
+              Fields ({allDiscoveredFieldNames.length})
+            </Button>
             <ToggleButtonGroup
               size="small"
               exclusive
@@ -1160,6 +1247,96 @@ export function LogsExplorerView({
                 Table
               </ToggleButton>
             </ToggleButtonGroup>
+
+            {displayMode === 'table' && (
+              <>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="inherit"
+                  startIcon={<TableColumn fontSize="small" />}
+                  onClick={(e) => setColumnsAnchorEl(e.currentTarget)}
+                  sx={{ py: 0.35, px: 1.25, fontSize: 12 }}
+                >
+                  Columns ({tableColumns.length})
+                </Button>
+                <Popover
+                  open={Boolean(columnsAnchorEl)}
+                  anchorEl={columnsAnchorEl}
+                  onClose={() => setColumnsAnchorEl(null)}
+                  anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+                  PaperProps={{ sx: { width: 290, maxHeight: 380, display: 'flex', flexDirection: 'column' } }}
+                >
+                  <Stack
+                    direction="row"
+                    alignItems="center"
+                    justifyContent="space-between"
+                    sx={{ px: 1.25, py: 0.9, borderBottom: `1px solid ${muiTheme.palette.surface.borderSubtle}` }}
+                  >
+                    <Typography variant="caption" fontWeight={700}>
+                      Table columns
+                    </Typography>
+                    <Button
+                      size="small"
+                      variant="text"
+                      onClick={handleResetTableColumns}
+                      sx={{ fontSize: 11, minWidth: 0, py: 0, px: 0.75 }}
+                    >
+                      Reset default
+                    </Button>
+                  </Stack>
+                  <Box sx={{ p: 1, borderBottom: `1px solid ${muiTheme.palette.surface.borderSubtle}` }}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      placeholder="Search columns..."
+                      value={columnsSearch}
+                      onChange={(e) => setColumnsSearch(e.target.value)}
+                      InputProps={{
+                        startAdornment: (
+                          <InputAdornment position="start">
+                            <Magnify sx={{ fontSize: 15, color: 'text.secondary' }} />
+                          </InputAdornment>
+                        ),
+                        sx: { fontSize: 12, '& input': { py: 0.45 } },
+                      }}
+                    />
+                  </Box>
+                  <Box sx={{ flex: 1, overflowY: 'auto', p: 0.5 }}>
+                    {Array.from(new Set([...tableColumns, ...allDiscoveredFieldNames]))
+                      .filter((f) => f !== '_time' && f !== 'level')
+                      .filter((f) =>
+                        columnsSearch.trim() ? f.toLowerCase().includes(columnsSearch.trim().toLowerCase()) : true,
+                      )
+                      .map((field) => {
+                        const checked = tableColumns.includes(field);
+                        return (
+                          <MenuItem
+                            key={field}
+                            dense
+                            onClick={() => handleToggleTableColumn(field)}
+                            sx={{ px: 0.75, py: 0.25, borderRadius: 0.75 }}
+                          >
+                            <Checkbox size="small" checked={checked} sx={{ p: 0.35, mr: 0.75 }} />
+                            <Typography
+                              variant="caption"
+                              sx={{
+                                fontFamily: 'monospace',
+                                fontSize: 11.5,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {field}
+                            </Typography>
+                          </MenuItem>
+                        );
+                      })}
+                  </Box>
+                </Popover>
+              </>
+            )}
 
             <FormControlLabel
               control={<Switch size="small" checked={lineBreak} onChange={(e) => setLineBreak(e.target.checked)} />}
@@ -1274,6 +1451,26 @@ export function LogsExplorerView({
           </Stack>
         </Box>
 
+        <Stack direction={{ xs: 'column', md: 'row' }} alignItems="stretch">
+          <LogsFieldsSidebar
+            open={fieldsSidebarOpen}
+            onToggleOpen={() => setFieldsSidebarOpen((prev) => !prev)}
+            coreFields={coreFields}
+            contextFields={contextFields}
+            loadingFieldNames={loadingFieldNames}
+            entries={entries}
+            activeTarget={activeTarget}
+            targetKey={selectedTargetKey}
+            effectiveQuery={effectiveQuery}
+            startIso={startDate.toISOString()}
+            endIso={endDate.toISOString()}
+            executedNonce={executedNonce}
+            selectedColumns={tableColumns}
+            onToggleColumn={handleToggleTableColumn}
+            onIncludeFilter={appendFieldFilter}
+            onExcludeFilter={excludeFieldFilter}
+          />
+          <Box sx={{ flex: 1, minWidth: 0 }}>
         {!liveMode && loadingLogs ? (
           <Stack alignItems="center" justifyContent="center" spacing={1} sx={{ py: 8 }}>
             <CircularProgress size={26} />
@@ -1603,16 +1800,22 @@ export function LogsExplorerView({
             </Table>
           </TableContainer>
         ) : (
-          <TableContainer sx={{ maxHeight: 580, overflowX: 'hidden' }}>
-            <Table size="small" stickyHeader sx={{ tableLayout: 'fixed', width: '100%' }}>
+          <TableContainer sx={{ maxHeight: 580, overflowX: 'auto' }}>
+            <Table size="small" stickyHeader sx={{ tableLayout: 'fixed', minWidth: '100%' }}>
               <TableHead>
                 <TableRow>
                   {showLineNum && <TableCell width={56}>Lines</TableCell>}
                   <TableCell width={70}>Level</TableCell>
                   {showLogTime && <TableCell width={160}>Log time</TableCell>}
-                  <TableCell width={180}>Namespace / Pod</TableCell>
-                  <TableCell>Message</TableCell>
-                  <TableCell width={200}>Stream</TableCell>
+                  {tableColumns.map((col) => (
+                    <TableCell
+                      key={col}
+                      width={col === '_msg' || col === 'msg' ? 320 : col === '_stream' ? 210 : 170}
+                      sx={{ fontFamily: 'monospace', fontSize: 12 }}
+                    >
+                      {col}
+                    </TableCell>
+                  ))}
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -1650,15 +1853,22 @@ export function LogsExplorerView({
                           {formatCompactTs(entry.timestamp, useUtc)}
                         </TableCell>
                       )}
-                      <TableCell sx={{ fontFamily: 'monospace', fontSize: 11.5, ...cellWrapSx }}>
-                        {[entry.namespace, entry.pod].filter(Boolean).join(' / ') || '-'}
-                      </TableCell>
-                      <TableCell sx={{ fontFamily: 'monospace', fontSize: 12, ...cellWrapSx }}>
-                        {entry.message}
-                      </TableCell>
-                      <TableCell sx={{ fontFamily: 'monospace', fontSize: 11, color: 'text.secondary', ...cellWrapSx }}>
-                        {entry.stream}
-                      </TableCell>
+                      {tableColumns.map((col) => {
+                        const val = readEntryFieldValue(entry, col);
+                        return (
+                          <TableCell
+                            key={col}
+                            sx={{
+                              fontFamily: 'monospace',
+                              fontSize: col === '_stream' ? 11 : 12,
+                              color: col === '_stream' ? 'text.secondary' : 'text.primary',
+                              ...cellWrapSx,
+                            }}
+                          >
+                            {val || '-'}
+                          </TableCell>
+                        );
+                      })}
                     </TableRow>
                   );
                 })}
@@ -1666,6 +1876,8 @@ export function LogsExplorerView({
             </Table>
           </TableContainer>
         )}
+          </Box>
+        </Stack>
 
         {!liveMode && (
           <Box
@@ -1771,6 +1983,7 @@ export function LogsExplorerView({
         onChangeTab={setDrawerTab}
         onCopyJson={() => void handleCopyJson()}
         onAppendFieldFilter={appendFieldFilter}
+        onExcludeFilter={excludeFieldFilter}
       />
 
       <QueryHistoryDrawer

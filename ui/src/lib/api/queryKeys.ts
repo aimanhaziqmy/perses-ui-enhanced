@@ -118,6 +118,44 @@ export const queryKeys = {
       selectedLevelsKey,
       executedNonce,
     ] as const,
+  logsFieldNames: (
+    targetKey: string,
+    query: string,
+    startIso: string,
+    endIso: string,
+    executedNonce: number,
+    nsScope = getNamespaceScopeKey(),
+  ) =>
+    [
+      'proxy',
+      'logs-field-names',
+      nsScope,
+      targetKey,
+      query,
+      startIso,
+      endIso,
+      executedNonce,
+    ] as const,
+  logsFieldValues: (
+    targetKey: string,
+    field: string,
+    query: string,
+    startIso: string,
+    endIso: string,
+    executedNonce: number,
+    nsScope = getNamespaceScopeKey(),
+  ) =>
+    [
+      'proxy',
+      'logs-field-values',
+      nsScope,
+      targetKey,
+      field,
+      query,
+      startIso,
+      endIso,
+      executedNonce,
+    ] as const,
   traceServices: (targetKey: string, nsScope = getNamespaceScopeKey()) =>
     ['proxy', 'trace-services', nsScope, targetKey] as const,
   traceOperations: (targetKey: string, service: string, nsScope = getNamespaceScopeKey()) =>

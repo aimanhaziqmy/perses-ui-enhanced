@@ -579,13 +579,16 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
   var bodyModified = false;
 
   if (isVictoriaLogs) {
+    var hasBodyQuery = method === 'POST' && typeof body === 'string' && body.indexOf('query=') !== -1;
     if (params.query !== undefined) {
       params.query = injectLogsQLNamespaceFilter(
         Array.isArray(params.query) ? params.query[0] : params.query,
         nsList,
       );
+    } else if (!hasBodyQuery) {
+      params.query = injectLogsQLNamespaceFilter('*', nsList);
     }
-    if (method === 'POST' && typeof body === 'string' && body.indexOf('query=') !== -1) {
+    if (hasBodyQuery) {
       var vlBody = qs.parse(body);
       if (vlBody.query !== undefined) {
         vlBody.query = injectLogsQLNamespaceFilter(
