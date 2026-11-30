@@ -30,6 +30,7 @@ export const queryKeys = {
   plugins: ['perses', 'plugins'] as const,
   alertRulesConfig: ['perses', 'alert-rules-config'] as const,
   logPresetsConfig: ['perses', 'log-presets-config'] as const,
+  explorerDefaultsConfig: ['perses', 'explorer-defaults-config'] as const,
   workspaceMap: ['perses', 'workspace-map'] as const,
   roleViewPermissions: ['perses', 'role-view-permissions'] as const,
   publicShares: ['perses', 'public-shares'] as const,
@@ -46,6 +47,8 @@ export const queryKeys = {
     ['proxy', 'live-alert-rules', nsScope, rulesHash, targetsKey] as const,
   k8sEventsTab: (targetKey: string, eventsQuery: string, nsScope = getNamespaceScopeKey()) =>
     ['proxy', 'k8s-events-tab', nsScope, targetKey, eventsQuery] as const,
+  queryActivity: (targetKey: string, windowId: string, nsScope = getNamespaceScopeKey()) =>
+    ['proxy', 'query-activity', nsScope, targetKey, windowId] as const,
   logsQuery: (
     targetKey: string,
     tabId: string,

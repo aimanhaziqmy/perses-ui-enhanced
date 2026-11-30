@@ -2,11 +2,16 @@ import {
   Alert,
   Box,
   Button,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControl,
   IconButton,
+  InputLabel,
+  MenuItem,
+  Select,
   Stack,
   Table,
   TableBody,
@@ -15,11 +20,13 @@ import {
   TableRow,
   TextField,
   Tooltip,
+  Typography,
 } from '@mui/material';
 import DeleteOutline from 'mdi-material-ui/DeleteOutline';
+import FolderOutline from 'mdi-material-ui/FolderOutline';
 import PencilOutline from 'mdi-material-ui/PencilOutline';
 import Plus from 'mdi-material-ui/Plus';
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 
 import type { LogPresetItem } from '@/lib/api/logs';
 
@@ -33,6 +40,10 @@ export interface LogsPresetDialogsProps {
   onChangePresetQuery: (v: string) => void;
   presetDesc: string;
   onChangePresetDesc: (v: string) => void;
+  presetCollection: string;
+  onChangePresetCollection: (v: string) => void;
+  presetTags: string;
+  onChangePresetTags: (v: string) => void;
   presetSaving: boolean;
   presetError: string | null;
   onSavePreset: (e: React.FormEvent) => void;
@@ -54,6 +65,10 @@ export function LogsPresetDialogs({
   onChangePresetQuery,
   presetDesc,
   onChangePresetDesc,
+  presetCollection,
+  onChangePresetCollection,
+  presetTags,
+  onChangePresetTags,
   presetSaving,
   presetError,
   onSavePreset,
@@ -64,6 +79,33 @@ export function LogsPresetDialogs({
   onDeletePreset,
   onAddPreset,
 }: LogsPresetDialogsProps) {
+  const [manageCollectionFilter, setManageCollectionFilter] = useState<string>('__all__');
+
+  const existingCollections = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of presets) {
+      if (p.collection?.trim()) set.add(p.collection.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [presets]);
+
+  const hasUncategorized = useMemo(() => presets.some((p) => !p.collection?.trim()), [presets]);
+
+  const effectiveManageCollectionFilter =
+    manageCollectionFilter === '__all__' ||
+    (manageCollectionFilter === '__uncategorized__' && hasUncategorized) ||
+    existingCollections.includes(manageCollectionFilter)
+      ? manageCollectionFilter
+      : '__all__';
+
+  const filteredManagePresets = useMemo(() => {
+    if (effectiveManageCollectionFilter === '__all__') return presets;
+    if (effectiveManageCollectionFilter === '__uncategorized__') {
+      return presets.filter((p) => !p.collection?.trim());
+    }
+    return presets.filter((p) => (p.collection?.trim() ?? '') === effectiveManageCollectionFilter);
+  }, [presets, effectiveManageCollectionFilter]);
+
   return (
     <>
       {/* Create / Edit Log Preset Dialog */}
@@ -93,6 +135,43 @@ export function LogsPresetDialogs({
                 size="small"
                 InputProps={{ sx: { fontFamily: 'monospace', fontSize: 12.5 } }}
               />
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
+                <TextField
+                  label="Collection / Folder (optional)"
+                  placeholder="e.g. Kubernetes, Security"
+                  value={presetCollection}
+                  onChange={(e) => onChangePresetCollection(e.target.value)}
+                  fullWidth
+                  size="small"
+                />
+                <TextField
+                  label="Tags (optional, comma-separated)"
+                  placeholder="e.g. 5xx, ingress, prod"
+                  value={presetTags}
+                  onChange={(e) => onChangePresetTags(e.target.value)}
+                  fullWidth
+                  size="small"
+                />
+              </Stack>
+              {existingCollections.length > 0 && (
+                <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap>
+                  <Typography variant="caption" color="text.secondary">
+                    Existing folders:
+                  </Typography>
+                  {existingCollections.map((col) => (
+                    <Chip
+                      key={col}
+                      size="small"
+                      icon={<FolderOutline sx={{ fontSize: 14 }} />}
+                      label={col}
+                      variant={presetCollection.trim() === col ? 'filled' : 'outlined'}
+                      color={presetCollection.trim() === col ? 'primary' : 'default'}
+                      onClick={() => onChangePresetCollection(col)}
+                      sx={{ height: 22, fontSize: 11 }}
+                    />
+                  ))}
+                </Stack>
+              )}
               <TextField
                 label="Description (optional)"
                 value={presetDesc}
@@ -114,13 +193,35 @@ export function LogsPresetDialogs({
       </Dialog>
 
       {/* Manage Presets Dialog */}
-      <Dialog open={managePresetsOpen} onClose={onCloseManagePresets} maxWidth="sm" fullWidth>
+      <Dialog open={managePresetsOpen} onClose={onCloseManagePresets} maxWidth="md" fullWidth>
         <DialogTitle>Manage Shared Log Presets</DialogTitle>
         <DialogContent dividers>
+          {existingCollections.length > 0 && (
+            <Stack direction="row" justifyContent="flex-end" sx={{ mb: 1.5 }}>
+              <FormControl size="small" sx={{ minWidth: 200 }}>
+                <InputLabel id="manage-presets-collection-label">Filter by Collection</InputLabel>
+                <Select
+                  labelId="manage-presets-collection-label"
+                  label="Filter by Collection"
+                  value={effectiveManageCollectionFilter}
+                  onChange={(e) => setManageCollectionFilter(e.target.value)}
+                >
+                  <MenuItem value="__all__">All collections ({presets.length})</MenuItem>
+                  {existingCollections.map((col) => (
+                    <MenuItem key={col} value={col}>
+                      {col}
+                    </MenuItem>
+                  ))}
+                  <MenuItem value="__uncategorized__">Uncategorized</MenuItem>
+                </Select>
+              </FormControl>
+            </Stack>
+          )}
           <Table size="small">
             <TableHead>
               <TableRow>
-                <TableCell>Label</TableCell>
+                <TableCell>Label &amp; Tags</TableCell>
+                <TableCell>Collection</TableCell>
                 <TableCell>LogsQL Query</TableCell>
                 <TableCell align="right" width={96}>
                   Actions
@@ -128,9 +229,35 @@ export function LogsPresetDialogs({
               </TableRow>
             </TableHead>
             <TableBody>
-              {presets.map((preset) => (
+              {filteredManagePresets.map((preset) => (
                 <TableRow key={preset.id} hover>
-                  <TableCell sx={{ fontWeight: 600 }}>{preset.label}</TableCell>
+                  <TableCell>
+                    <Typography variant="body2" fontWeight={600}>
+                      {preset.label}
+                    </Typography>
+                    {preset.tags && preset.tags.length > 0 && (
+                      <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ mt: 0.5 }}>
+                        {preset.tags.map((tag) => (
+                          <Chip key={tag} size="small" label={tag} variant="outlined" sx={{ height: 18, fontSize: 10.5 }} />
+                        ))}
+                      </Stack>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    {preset.collection ? (
+                      <Chip
+                        size="small"
+                        icon={<FolderOutline sx={{ fontSize: 13 }} />}
+                        label={preset.collection}
+                        variant="outlined"
+                        sx={{ height: 22, fontSize: 11 }}
+                      />
+                    ) : (
+                      <Typography variant="caption" color="text.secondary">
+                        Uncategorized
+                      </Typography>
+                    )}
+                  </TableCell>
                   <TableCell sx={{ fontFamily: 'monospace', fontSize: 11.5 }}>{preset.query}</TableCell>
                   <TableCell align="right">
                     <IconButton
@@ -157,6 +284,13 @@ export function LogsPresetDialogs({
                   </TableCell>
                 </TableRow>
               ))}
+              {filteredManagePresets.length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={4} align="center" sx={{ py: 3, color: 'text.secondary' }}>
+                    No presets in this collection.
+                  </TableCell>
+                </TableRow>
+              )}
             </TableBody>
           </Table>
         </DialogContent>

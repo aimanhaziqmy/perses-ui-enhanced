@@ -766,6 +766,8 @@ export interface LogPresetItem {
   label: string;
   query: string;
   description?: string;
+  collection?: string;
+  tags?: string[];
 }
 
 export const DEFAULT_LOG_PRESETS: LogPresetItem[] = [
@@ -794,16 +796,37 @@ export const DEFAULT_LOG_PRESETS: LogPresetItem[] = [
 const LOG_PRESETS_VAR_NAME = 'log_presets_config';
 const LOG_PRESETS_STORAGE_KEY = 'perses-log-presets-config';
 
-function normalizeLogPresets(raw: unknown): LogPresetItem[] {
+function normalizePresetTags(rawTags: unknown): string[] | undefined {
+  if (!Array.isArray(rawTags)) return undefined;
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const raw of rawTags) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    tags.push(trimmed);
+  }
+  return tags.length > 0 ? tags : undefined;
+}
+
+export function normalizeLogPresets(raw: unknown): LogPresetItem[] {
   if (!Array.isArray(raw)) return DEFAULT_LOG_PRESETS;
   const items = raw
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .map((item, idx) => ({
-      id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `preset-${idx + 1}`,
-      label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : `Preset ${idx + 1}`,
-      query: typeof item.query === 'string' && item.query.trim() ? item.query : '*',
-      description: typeof item.description === 'string' ? item.description : undefined,
-    }));
+    .map((item, idx) => {
+      const collection =
+        typeof item.collection === 'string' && item.collection.trim() ? item.collection.trim() : undefined;
+      const tags = normalizePresetTags(item.tags);
+      return {
+        id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `preset-${idx + 1}`,
+        label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : `Preset ${idx + 1}`,
+        query: typeof item.query === 'string' && item.query.trim() ? item.query : '*',
+        description: typeof item.description === 'string' && item.description.trim() ? item.description.trim() : undefined,
+        ...(collection ? { collection } : {}),
+        ...(tags ? { tags } : {}),
+      };
+    });
   return items.length > 0 ? items : DEFAULT_LOG_PRESETS;
 }
 

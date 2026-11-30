@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_LOG_PRESETS,
   buildFieldFilterExpr,
   buildLogsQLLevelFilter,
   classifyLogLevel,
+  normalizeLogPresets,
   resolveHistogramGroupField,
   sanitizeLogsQLFieldName,
 } from '../logs';
@@ -151,5 +153,42 @@ describe('logs structured-field level classification & histogram parity', () => 
       target,
     );
     expect(values).toEqual([{ value: 'team-a', hits: 30 }]);
+  });
+
+  it('normalizes log presets with optional collection and deduplicated tags while preserving legacy presets', () => {
+    expect(normalizeLogPresets(null)).toEqual(DEFAULT_LOG_PRESETS);
+    expect(normalizeLogPresets([])).toEqual(DEFAULT_LOG_PRESETS);
+
+    const normalized = normalizeLogPresets([
+      { id: 'legacy', label: 'Legacy Preset', query: 'error' },
+      {
+        id: 'k8s-5xx',
+        label: 'Ingress 5xx',
+        query: 'status:>=500',
+        description: '  5xx responses  ',
+        collection: '  Kubernetes  ',
+        tags: [' 5xx ', 'ingress', '5xx', '', 42],
+      },
+      {
+        id: 'empty-meta',
+        label: 'Empty Meta',
+        query: '*',
+        collection: '   ',
+        tags: ['   '],
+      },
+    ]);
+
+    expect(normalized).toEqual([
+      { id: 'legacy', label: 'Legacy Preset', query: 'error', description: undefined },
+      {
+        id: 'k8s-5xx',
+        label: 'Ingress 5xx',
+        query: 'status:>=500',
+        description: '5xx responses',
+        collection: 'Kubernetes',
+        tags: ['5xx', 'ingress'],
+      },
+      { id: 'empty-meta', label: 'Empty Meta', query: '*', description: undefined },
+    ]);
   });
 });

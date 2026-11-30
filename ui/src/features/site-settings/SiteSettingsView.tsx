@@ -20,15 +20,19 @@ import { DEFAULT_SITE_BRANDING } from '@/lib/api/branding';
 import type { RoleViewPermissionsConfig } from '@/lib/api/viewPermissions';
 import { DEFAULT_ROLE_VIEW_PERMISSIONS } from '@/lib/api/viewPermissions';
 import { PersesLogoMark } from '@/components/ui/BrandIcons';
+import { ExplorerDefaultsCard } from './ExplorerDefaultsCard';
+import { QueryActivityTab } from './QueryActivityTab';
 import { RoleViewPermissionsCard } from './RoleViewPermissionsCard';
 import { SsoSettingsCard } from './SsoSettingsCard';
 
-type SettingsSectionId = 'branding' | 'sso' | 'permissions';
+type SettingsSectionId = 'branding' | 'sso' | 'permissions' | 'defaults' | 'query-activity';
 
 const SETTINGS_SECTIONS: Array<{ id: SettingsSectionId; label: string }> = [
   { id: 'branding', label: 'Site Branding & Customization' },
   { id: 'sso', label: 'SSO & Identity Providers' },
   { id: 'permissions', label: 'Role & View Permissions' },
+  { id: 'defaults', label: 'Defaults & Preferences' },
+  { id: 'query-activity', label: 'Query Activity' },
 ];
 
 export function SiteSettingsView({
@@ -322,6 +326,10 @@ export function SiteSettingsView({
             canEdit={canEdit}
           />
         )}
+
+        {activeSection === 'defaults' && <ExplorerDefaultsCard canEdit={canEdit} />}
+
+        {activeSection === 'query-activity' && <QueryActivityTab />}
       </Box>
     </Box>
   );

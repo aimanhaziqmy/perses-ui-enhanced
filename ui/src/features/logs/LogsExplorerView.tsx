@@ -50,6 +50,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom';
 
 import { datasourceTargetKey, useDatasourceTargets } from '@/lib/api/datasources';
+import {
+  DEFAULT_EXPLORER_DEFAULTS,
+  fetchExplorerDefaultsConfig,
+  getLocalExplorerDefaults,
+} from '@/lib/api/explorerDefaults';
 import { ForbiddenError } from '@/lib/api/http';
 import type {
   HistogramGroupBy,
@@ -102,11 +107,14 @@ import { useLogTabs } from './hooks/useLogTabs';
 import {
   LEVEL_META,
   LOG_BATCH_SIZE,
+  LOGS_PREFS_UPDATED_EVENT,
   LevelBadge,
   TIME_RANGES,
   buildFallbackBuckets,
+  explorerDefaultsToPrefs,
   formatCompactTs,
   formatFullTs,
+  hasPersonalLogsExplorerPrefs,
   loadLogsExplorerPrefs,
   saveLogsExplorerPrefs,
 } from './logsExplorerHelpers';
@@ -143,7 +151,7 @@ export function LogsExplorerView({
     [vlTargets, selectedTargetKey],
   );
 
-  const initialPrefs = useMemo(() => loadLogsExplorerPrefs(), []);
+  const initialPrefs = useMemo(() => loadLogsExplorerPrefs(undefined, getLocalExplorerDefaults()), []);
 
   const [executedNonce, setExecutedNonce] = useState<number>(1);
   const [useUtc, setUseUtc] = useState<boolean>(initialPrefs.useUtc);
@@ -198,6 +206,9 @@ export function LogsExplorerView({
   const [presetLabel, setPresetLabel] = useState('');
   const [presetQuery, setPresetQuery] = useState('');
   const [presetDesc, setPresetDesc] = useState('');
+  const [presetCollection, setPresetCollection] = useState('');
+  const [presetTags, setPresetTags] = useState('');
+  const [selectedCollection, setSelectedCollection] = useState<string>('__all__');
   const [presetSaving, setPresetSaving] = useState(false);
   const [presetError, setPresetError] = useState<string | null>(null);
   const [managePresetsOpen, setManagePresetsOpen] = useState(false);
@@ -216,6 +227,37 @@ export function LogsExplorerView({
     queryKey: queryKeys.logPresetsConfig,
     queryFn: fetchLogPresetsConfig,
   });
+
+  const { data: clusterDefaults = DEFAULT_EXPLORER_DEFAULTS } = useQuery({
+    queryKey: queryKeys.explorerDefaultsConfig,
+    queryFn: fetchExplorerDefaultsConfig,
+    staleTime: 60_000,
+  });
+
+  const presetCollections = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of presets) {
+      if (p.collection?.trim()) set.add(p.collection.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [presets]);
+
+  const hasUncategorizedPresets = useMemo(() => presets.some((p) => !p.collection?.trim()), [presets]);
+
+  const effectiveSelectedCollection =
+    selectedCollection === '__all__' ||
+    (selectedCollection === '__uncategorized__' && hasUncategorizedPresets) ||
+    presetCollections.includes(selectedCollection)
+      ? selectedCollection
+      : '__all__';
+
+  const visiblePresets = useMemo(() => {
+    if (effectiveSelectedCollection === '__all__') return presets;
+    if (effectiveSelectedCollection === '__uncategorized__') {
+      return presets.filter((p) => !p.collection?.trim());
+    }
+    return presets.filter((p) => (p.collection?.trim() ?? '') === effectiveSelectedCollection);
+  }, [presets, effectiveSelectedCollection]);
 
   const effectiveQuery = useMemo(() => {
     const levelExpr = buildLogsQLLevelFilter(activeTab.selectedLevels);
@@ -303,6 +345,53 @@ export function LogsExplorerView({
   const resolvedHistogramField = resolveHistogramGroupField(histogramGroupBy);
 
   useEffect(() => {
+    if (!hasPersonalLogsExplorerPrefs()) {
+      const merged = explorerDefaultsToPrefs(clusterDefaults);
+      setUseUtc(merged.useUtc);
+      setDisplayMode(merged.displayMode);
+      setLineBreak(merged.lineBreak);
+      setRowsPerPage(merged.rowsPerPage);
+      setShowChart(merged.showChart);
+      setFieldsSidebarOpen(merged.fieldsSidebarOpen ?? true);
+    }
+  }, [clusterDefaults]);
+
+  useEffect(() => {
+    const syncPrefs = () => {
+      const next = loadLogsExplorerPrefs(undefined, clusterDefaults);
+      setUseUtc(next.useUtc);
+      setDisplayMode(next.displayMode);
+      setLineBreak(next.lineBreak);
+      setShowLineNum(next.showLineNum);
+      setShowLogTime(next.showLogTime);
+      setRowsPerPage(next.rowsPerPage);
+      setDrawerSize(next.drawerSize);
+      setShowChart(next.showChart);
+      setHistogramGroupBy(next.histogramGroupBy);
+      setFieldsSidebarOpen(next.fieldsSidebarOpen ?? true);
+    };
+    window.addEventListener(LOGS_PREFS_UPDATED_EVENT, syncPrefs);
+    return () => window.removeEventListener(LOGS_PREFS_UPDATED_EVENT, syncPrefs);
+  }, [clusterDefaults]);
+
+  useEffect(() => {
+    if (!hasPersonalLogsExplorerPrefs()) {
+      const base = explorerDefaultsToPrefs(clusterDefaults);
+      const matchesClusterDefaults =
+        useUtc === base.useUtc &&
+        displayMode === base.displayMode &&
+        lineBreak === base.lineBreak &&
+        showLineNum === base.showLineNum &&
+        showLogTime === base.showLogTime &&
+        rowsPerPage === base.rowsPerPage &&
+        drawerSize === base.drawerSize &&
+        showChart === base.showChart &&
+        histogramGroupBy === base.histogramGroupBy &&
+        fieldsSidebarOpen === (base.fieldsSidebarOpen ?? true);
+      if (matchesClusterDefaults) {
+        return;
+      }
+    }
     saveLogsExplorerPrefs({
       useUtc,
       displayMode,
@@ -315,7 +404,7 @@ export function LogsExplorerView({
       histogramGroupBy,
       fieldsSidebarOpen,
     });
-  }, [useUtc, displayMode, lineBreak, showLineNum, showLogTime, rowsPerPage, drawerSize, showChart, histogramGroupBy, fieldsSidebarOpen]);
+  }, [clusterDefaults, useUtc, displayMode, lineBreak, showLineNum, showLogTime, rowsPerPage, drawerSize, showChart, histogramGroupBy, fieldsSidebarOpen]);
 
   useEffect(() => {
     setTableColumns(loadTableColumns(selectedTargetKey));
@@ -700,6 +789,12 @@ export function LogsExplorerView({
     setPresetLabel('');
     setPresetQuery(activeTab.query || '*');
     setPresetDesc('');
+    setPresetCollection(
+      effectiveSelectedCollection !== '__all__' && effectiveSelectedCollection !== '__uncategorized__'
+        ? effectiveSelectedCollection
+        : '',
+    );
+    setPresetTags('');
     setPresetDialogOpen(true);
   };
 
@@ -710,6 +805,8 @@ export function LogsExplorerView({
     setPresetLabel(preset.label);
     setPresetQuery(preset.query);
     setPresetDesc(preset.description ?? '');
+    setPresetCollection(preset.collection ?? '');
+    setPresetTags((preset.tags ?? []).join(', '));
     setPresetDialogOpen(true);
   };
 
@@ -732,11 +829,23 @@ export function LogsExplorerView({
     const uniqueId =
       presetMode === 'create' && presets.some((p) => p.id === id) ? `${id}-${Date.now().toString(36)}` : id;
 
+    const parsedCollection = presetCollection.trim() || undefined;
+    const parsedTags = Array.from(
+      new Set(
+        presetTags
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+      ),
+    );
+
     const item: LogPresetItem = {
       id: uniqueId,
       label: presetLabel.trim(),
       query: presetQuery.trim(),
       description: presetDesc.trim() || undefined,
+      ...(parsedCollection ? { collection: parsedCollection } : {}),
+      ...(parsedTags.length > 0 ? { tags: parsedTags } : {}),
     };
 
     const next =
@@ -746,13 +855,13 @@ export function LogsExplorerView({
 
     try {
       const saved = await saveLogPresetsConfig(next);
-      queryClient.setQueryData(['perses', 'log-presets-config'], saved);
+      queryClient.setQueryData(queryKeys.logPresetsConfig, saved);
       setPresetDialogOpen(false);
       setFeedback({ kind: 'success', text: `Saved shared preset "${item.label}".` });
     } catch (err) {
       if (err instanceof ForbiddenError) {
         setLocalLogPresets(next);
-        queryClient.setQueryData(['perses', 'log-presets-config'], next);
+        queryClient.setQueryData(queryKeys.logPresetsConfig, next);
         setPresetDialogOpen(false);
         setFeedback({
           kind: 'warning',
@@ -771,12 +880,12 @@ export function LogsExplorerView({
     const next = presets.filter((p) => p.id !== preset.id);
     try {
       const saved = await saveLogPresetsConfig(next);
-      queryClient.setQueryData(['perses', 'log-presets-config'], saved);
+      queryClient.setQueryData(queryKeys.logPresetsConfig, saved);
       setFeedback({ kind: 'success', text: `Removed preset "${preset.label}".` });
     } catch (err) {
       if (err instanceof ForbiddenError) {
         setLocalLogPresets(next);
-        queryClient.setQueryData(['perses', 'log-presets-config'], next);
+        queryClient.setQueryData(queryKeys.logPresetsConfig, next);
         setFeedback({
           kind: 'warning',
           text: `Removed preset "${preset.label}" locally (cluster-wide sync requires GlobalVariable write permission).`,
@@ -941,23 +1050,64 @@ export function LogsExplorerView({
             <Typography variant="caption" color="text.secondary" fontWeight={600}>
               Presets:
             </Typography>
-            {presets.map((preset) => (
-              <Chip
-                key={preset.id}
-                size="small"
-                label={preset.label}
-                variant={activeTab.query === preset.query ? 'filled' : 'outlined'}
-                color={activeTab.query === preset.query ? 'primary' : 'default'}
-                onClick={() => {
-                  updateActiveTab({ query: preset.query });
-                  setDebouncedQuery(preset.query);
-                  setCursorStack([]);
-                  setPage(0);
-                  setExecutedNonce((n) => n + 1);
-                }}
-                sx={{ height: 22, fontSize: 11.5 }}
-              />
-            ))}
+            {presetCollections.length > 0 && (
+              <FormControl size="small" sx={{ minWidth: 145 }}>
+                <Select
+                  value={effectiveSelectedCollection}
+                  onChange={(e) => setSelectedCollection(e.target.value)}
+                  sx={{ height: 24, fontSize: 11.5 }}
+                >
+                  <MenuItem value="__all__" sx={{ fontSize: 12 }}>
+                    All collections ({presets.length})
+                  </MenuItem>
+                  {presetCollections.map((col) => (
+                    <MenuItem key={col} value={col} sx={{ fontSize: 12 }}>
+                      {col}
+                    </MenuItem>
+                  ))}
+                  {hasUncategorizedPresets && (
+                    <MenuItem value="__uncategorized__" sx={{ fontSize: 12 }}>
+                      Uncategorized
+                    </MenuItem>
+                  )}
+                </Select>
+              </FormControl>
+            )}
+            {visiblePresets.map((preset) => {
+              const tooltipParts = [
+                preset.collection ? `Folder: ${preset.collection}` : '',
+                preset.tags && preset.tags.length > 0 ? `Tags: ${preset.tags.join(', ')}` : '',
+                preset.description ?? '',
+              ].filter(Boolean);
+              const chip = (
+                <Chip
+                  key={preset.id}
+                  size="small"
+                  label={
+                    effectiveSelectedCollection === '__all__' && preset.collection
+                      ? `${preset.collection} / ${preset.label}`
+                      : preset.label
+                  }
+                  variant={activeTab.query === preset.query ? 'filled' : 'outlined'}
+                  color={activeTab.query === preset.query ? 'primary' : 'default'}
+                  onClick={() => {
+                    updateActiveTab({ query: preset.query });
+                    setDebouncedQuery(preset.query);
+                    setCursorStack([]);
+                    setPage(0);
+                    setExecutedNonce((n) => n + 1);
+                  }}
+                  sx={{ height: 22, fontSize: 11.5 }}
+                />
+              );
+              return tooltipParts.length > 0 ? (
+                <Tooltip key={preset.id} title={tooltipParts.join(' · ')}>
+                  {chip}
+                </Tooltip>
+              ) : (
+                chip
+              );
+            })}
             <Chip
               size="small"
               icon={<Plus sx={{ fontSize: 14 }} />}
@@ -1978,6 +2128,10 @@ export function LogsExplorerView({
         onChangePresetQuery={setPresetQuery}
         presetDesc={presetDesc}
         onChangePresetDesc={setPresetDesc}
+        presetCollection={presetCollection}
+        onChangePresetCollection={setPresetCollection}
+        presetTags={presetTags}
+        onChangePresetTags={setPresetTags}
         presetSaving={presetSaving}
         presetError={presetError}
         onSavePreset={handleSavePreset}

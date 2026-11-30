@@ -12,6 +12,7 @@ import {
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import Logout from 'mdi-material-ui/Logout';
+import Tune from 'mdi-material-ui/Tune';
 
 import { MoonIcon, SidebarCollapseIcon, SunIcon } from '@/components/ui/BrandIcons';
 import type { PersesHealthResponse } from '@/lib/api/auth';
@@ -29,6 +30,7 @@ export interface AppHeaderProps {
   selectedWorkspaceNs: string;
   onSelectWorkspaceNs: (ns: string) => void;
   onOpenMobileMenu: () => void;
+  onOpenPreferences: () => void;
   onToggleTheme: () => void;
   onLogout: () => void;
 }
@@ -42,6 +44,7 @@ export function AppHeader({
   selectedWorkspaceNs,
   onSelectWorkspaceNs,
   onOpenMobileMenu,
+  onOpenPreferences,
   onToggleTheme,
   onLogout,
 }: AppHeaderProps) {
@@ -122,6 +125,19 @@ export function AppHeader({
             />
           </Tooltip>
         )}
+
+        <Tooltip title="Personal Explorer Preferences">
+          <Button
+            size="small"
+            variant="outlined"
+            color="inherit"
+            onClick={onOpenPreferences}
+            startIcon={<Tune fontSize="small" />}
+            sx={{ height: 28, fontSize: 12 }}
+          >
+            Preferences
+          </Button>
+        </Tooltip>
 
         <Tooltip title={`Switch to ${themeMode === 'light' ? 'Dark' : 'Light'} mode`}>
           <Button
