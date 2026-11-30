@@ -1552,32 +1552,51 @@ export function LogsExplorerView({
                           {formatCompactTs(entry.timestamp, useUtc)}
                         </Typography>
                       )}
-                      {displayMode === 'table' && (
+                      {displayMode === 'table' ? (
+                        tableColumns.map((col) => {
+                          const val = readEntryFieldValue(entry, col);
+                          const isMessageCol = col === '_msg' || col === 'msg';
+                          return (
+                            <Typography
+                              key={col}
+                              variant="caption"
+                              sx={{
+                                ...(isMessageCol
+                                  ? { flex: 1, minWidth: 180 }
+                                  : { width: col === '_stream' ? 200 : 150, flexShrink: 0 }),
+                                fontFamily: 'monospace',
+                                fontSize: col === '_stream' ? 11 : 12,
+                                color: col === '_stream' ? 'text.secondary' : 'text.primary',
+                                whiteSpace: lineBreak ? 'pre-wrap' : 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                wordBreak: 'break-word',
+                                pt: 0.1,
+                              }}
+                            >
+                              {val || '-'}
+                            </Typography>
+                          );
+                        })
+                      ) : (
                         <Typography
                           variant="caption"
-                          noWrap
-                          sx={{ width: 170, flexShrink: 0, fontFamily: 'monospace', color: 'text.secondary', pt: 0.15 }}
+                          sx={{
+                            flex: 1,
+                            minWidth: 0,
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                            color: 'text.primary',
+                            whiteSpace: lineBreak ? 'pre-wrap' : 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            wordBreak: 'break-word',
+                            pt: 0.1,
+                          }}
                         >
-                          {[entry.namespace, entry.pod].filter(Boolean).join(' / ') || '-'}
+                          {entry.message || JSON.stringify(entry.labels)}
                         </Typography>
                       )}
-                      <Typography
-                        variant="caption"
-                        sx={{
-                          flex: 1,
-                          minWidth: 0,
-                          fontFamily: 'monospace',
-                          fontSize: 12,
-                          color: 'text.primary',
-                          whiteSpace: lineBreak ? 'pre-wrap' : 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          wordBreak: 'break-word',
-                          pt: 0.1,
-                        }}
-                      >
-                        {entry.message || JSON.stringify(entry.labels)}
-                      </Typography>
                     </Box>
                   );
                 })}

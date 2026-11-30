@@ -135,6 +135,15 @@ describe('nginx njs gateway enforcement (audit.js)', () => {
     );
     expect(decodeURIComponent(vlFacets.uri)).toContain('query=kubernetes.pod_namespace:~"^(team-a)$"');
 
+    const vlPostSubqueryBypass = rewriteProxyTarget(
+      '/proxy/globaldatasources/vl/select/logsql/field_names',
+      'POST',
+      'subquery=foo',
+      ['team-a'],
+    );
+    expect(vlPostSubqueryBypass.bodyModified).toBe(false);
+    expect(decodeURIComponent(vlPostSubqueryBypass.uri)).toContain('query=kubernetes.pod_namespace:~"^(team-a)$"');
+
     const promLabels = rewriteProxyTarget(
       '/proxy/globaldatasources/vm/api/v1/label/pod/values',
       'GET',

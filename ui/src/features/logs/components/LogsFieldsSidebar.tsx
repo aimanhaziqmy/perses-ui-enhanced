@@ -157,24 +157,26 @@ function FieldRow({
         >
           {field.hits > 0 ? field.hits.toLocaleString() : field.batchCount}
         </Typography>
-        <Tooltip title={isPinned ? `Unpin "${field.name}" column` : `Pin "${field.name}" as table column`}>
-          <IconButton
-            size="small"
-            aria-label={isPinned ? `Unpin ${field.name}` : `Pin ${field.name}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleColumn(field.name);
-            }}
-            sx={{
-              p: 0.25,
-              color: isPinned ? 'primary.main' : 'text.secondary',
-              opacity: isPinned ? 1 : 0.7,
-              '&:hover': { opacity: 1 },
-            }}
-          >
-            {isPinned ? <Pin sx={{ fontSize: 14 }} /> : <PinOutline sx={{ fontSize: 14 }} />}
-          </IconButton>
-        </Tooltip>
+        {field.name !== '_time' && field.name !== 'level' && (
+          <Tooltip title={isPinned ? `Unpin "${field.name}" column` : `Pin "${field.name}" as table column`}>
+            <IconButton
+              size="small"
+              aria-label={isPinned ? `Unpin ${field.name}` : `Pin ${field.name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleColumn(field.name);
+              }}
+              sx={{
+                p: 0.25,
+                color: isPinned ? 'primary.main' : 'text.secondary',
+                opacity: isPinned ? 1 : 0.7,
+                '&:hover': { opacity: 1 },
+              }}
+            >
+              {isPinned ? <Pin sx={{ fontSize: 14 }} /> : <PinOutline sx={{ fontSize: 14 }} />}
+            </IconButton>
+          </Tooltip>
+        )}
       </Stack>
 
       <Collapse in={expanded} unmountOnExit>
