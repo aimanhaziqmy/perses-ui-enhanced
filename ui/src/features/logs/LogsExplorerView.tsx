@@ -178,7 +178,6 @@ export function LogsExplorerView({
   const [page, setPage] = useState<number>(0);
   const [rowsPerPage, setRowsPerPage] = useState<number>(initialPrefs.rowsPerPage);
   const [cursorStack, setCursorStack] = useState<string[]>([]);
-  const [expandedRows, setExpandedRows] = useState<Record<number, boolean>>({});
   const [selectedLogIndex, setSelectedLogIndex] = useState<number | null>(null);
   const [drawerSize, setDrawerSize] = useState<'small' | 'medium' | 'large'>(initialPrefs.drawerSize);
   const [drawerTab, setDrawerTab] = useState<'table' | 'json'>('table');
@@ -191,7 +190,6 @@ export function LogsExplorerView({
     setCursorStack([]);
     setPage(0);
     setSelectedLogIndex(null);
-    setExpandedRows({});
   }, []);
 
   const {
@@ -281,7 +279,6 @@ export function LogsExplorerView({
   }, [debouncedQuery, activeTab.selectedLevels, lockedNamespace]);
 
   const handleClearLiveSelection = useCallback(() => {
-    setExpandedRows({});
     setSelectedLogIndex(null);
   }, []);
 
@@ -576,7 +573,6 @@ export function LogsExplorerView({
     setDebouncedQuery(activeTab.query);
     setCursorStack([]);
     setPage(0);
-    setExpandedRows({});
     setSelectedLogIndex(null);
     setExecutedNonce((n) => n + 1);
   };
@@ -587,7 +583,6 @@ export function LogsExplorerView({
     updateActiveTab({ selectedLevels: next });
     setCursorStack([]);
     setPage(0);
-    setExpandedRows({});
     setSelectedLogIndex(null);
     setExecutedNonce((n) => n + 1);
   };
@@ -596,7 +591,6 @@ export function LogsExplorerView({
     updateActiveTab({ selectedLevels: [] });
     setCursorStack([]);
     setPage(0);
-    setExpandedRows({});
     setSelectedLogIndex(null);
     setExecutedNonce((n) => n + 1);
   };
@@ -608,7 +602,6 @@ export function LogsExplorerView({
     });
     setCursorStack([]);
     setPage(0);
-    setExpandedRows({});
     setSelectedLogIndex(null);
     setExecutedNonce((n) => n + 1);
   };
@@ -617,7 +610,6 @@ export function LogsExplorerView({
     updateActiveTab({ customStartIso: undefined, customEndIso: undefined });
     setCursorStack([]);
     setPage(0);
-    setExpandedRows({});
     setSelectedLogIndex(null);
     setExecutedNonce((n) => n + 1);
   };
@@ -634,7 +626,6 @@ export function LogsExplorerView({
     });
     setDebouncedQuery(item.query);
     resetPaginationAndSelection();
-    setExpandedRows({});
     setExecutedNonce((n) => n + 1);
     setHistoryOpen(false);
   };
@@ -650,11 +641,6 @@ export function LogsExplorerView({
 
   const handleClearHistory = () => {
     setHistoryEntries(clearQueryHistory());
-  };
-
-  const toggleRowExpand = (globalIdx: number, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setExpandedRows((prev) => ({ ...prev, [globalIdx]: !prev[globalIdx] }));
   };
 
   const applyFieldFilter = (field: string, value: string, exclude: boolean) => {
@@ -699,7 +685,6 @@ export function LogsExplorerView({
     if (!hasOlderBatch) return;
     setCursorStack((prev) => [...prev, oldestEntryTs]);
     setPage(0);
-    setExpandedRows({});
     setSelectedLogIndex(null);
   };
 
@@ -707,7 +692,6 @@ export function LogsExplorerView({
     if (cursorStack.length === 0) return;
     setCursorStack((prev) => prev.slice(0, -1));
     setPage(0);
-    setExpandedRows({});
     setSelectedLogIndex(null);
   };
 
@@ -715,7 +699,6 @@ export function LogsExplorerView({
     if (cursorStack.length === 0) return;
     setCursorStack([]);
     setPage(0);
-    setExpandedRows({});
     setSelectedLogIndex(null);
   };
 
@@ -1205,7 +1188,6 @@ export function LogsExplorerView({
                   });
                   setCursorStack([]);
                   setPage(0);
-                  setExpandedRows({});
                   setSelectedLogIndex(null);
                   setExecutedNonce((n) => n + 1);
                 }}
@@ -1271,7 +1253,6 @@ export function LogsExplorerView({
                     setAutoScroll(true);
                     setLiveError(null);
                     setSelectedLogIndex(null);
-                    setExpandedRows({});
                   }
                   return next;
                 });
@@ -1803,7 +1784,6 @@ export function LogsExplorerView({
             <Table size="small" stickyHeader sx={{ tableLayout: 'fixed', width: '100%' }}>
               <TableHead>
                 <TableRow>
-                  <TableCell width={46} />
                   {showLineNum && <TableCell width={56}>Lines</TableCell>}
                   <TableCell width={70}>Level</TableCell>
                   {showLogTime && <TableCell width={160}>Log time</TableCell>}
@@ -1814,7 +1794,6 @@ export function LogsExplorerView({
                 {pagedEntries.map((entry, idx) => {
                   const globalIndex = page * rowsPerPage + idx;
                   const rowNumber = globalIndex + 1;
-                  const isExpanded = Boolean(expandedRows[globalIndex]);
                   const isSelected = selectedLogIndex === globalIndex;
                   const flatRecord = toFlatLogRecord(entry);
                   const extraFields = Object.entries(flatRecord)
@@ -1822,170 +1801,95 @@ export function LogsExplorerView({
                     .sort(([a], [b]) => a.localeCompare(b));
 
                   return (
-                    <React.Fragment key={`${entry.timestamp}-${rowNumber}`}>
-                      <TableRow
-                        hover
-                        selected={isSelected}
-                        onClick={() => setSelectedLogIndex(globalIndex)}
-                        sx={{
-                          cursor: 'pointer',
-                          '&.Mui-selected': { bgcolor: muiTheme.palette.surface.bgActiveNav },
-                        }}
-                      >
-                        <TableCell sx={{ verticalAlign: 'top', pt: 0.75 }}>
-                          <Tooltip title={isExpanded ? 'Collapse inline fields' : 'Expand dropdown fields'}>
-                            <IconButton
-                              size="small"
-                              onClick={(e) => toggleRowExpand(globalIndex, e)}
-                              sx={{ fontSize: 12, width: 24, height: 24 }}
+                    <TableRow
+                      key={`${entry.timestamp}-${rowNumber}`}
+                      hover
+                      selected={isSelected}
+                      onClick={() => setSelectedLogIndex(globalIndex)}
+                      sx={{
+                        cursor: 'pointer',
+                        '&.Mui-selected': { bgcolor: muiTheme.palette.surface.bgActiveNav },
+                      }}
+                    >
+                      {showLineNum && (
+                        <TableCell sx={{ fontFamily: 'monospace', color: 'text.secondary', verticalAlign: 'top', pt: 1 }}>
+                          {rowNumber}
+                        </TableCell>
+                      )}
+                      <TableCell sx={{ verticalAlign: 'top', pt: 0.9 }}>
+                        <LevelBadge level={entry.severity} />
+                      </TableCell>
+                      {showLogTime && (
+                        <TableCell
+                          sx={{
+                            fontFamily: 'monospace',
+                            whiteSpace: 'nowrap',
+                            verticalAlign: 'top',
+                            pt: 1,
+                            fontSize: 12,
+                          }}
+                        >
+                          {formatCompactTs(entry.timestamp, useUtc)}
+                        </TableCell>
+                      )}
+                      <TableCell sx={{ py: 0.65, overflow: 'hidden' }}>
+                        <Box
+                          sx={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: 0.6,
+                            alignItems: 'center',
+                            maxHeight: lineBreak ? 'none' : 50,
+                            overflow: 'hidden',
+                          }}
+                        >
+                          {extraFields.map(([k, v]) => (
+                            <Box
+                              key={k}
+                              sx={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                border: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
+                                borderRadius: 1,
+                                overflow: 'hidden',
+                                fontSize: 11.5,
+                                fontFamily: 'monospace',
+                                maxWidth: lineBreak ? '100%' : 360,
+                              }}
                             >
-                              {isExpanded ? '\u25BE' : '\u25B8'}
-                            </IconButton>
-                          </Tooltip>
-                        </TableCell>
-                        {showLineNum && (
-                          <TableCell sx={{ fontFamily: 'monospace', color: 'text.secondary', verticalAlign: 'top', pt: 1 }}>
-                            {rowNumber}
-                          </TableCell>
-                        )}
-                        <TableCell sx={{ verticalAlign: 'top', pt: 0.9 }}>
-                          <LevelBadge level={entry.severity} />
-                        </TableCell>
-                        {showLogTime && (
-                          <TableCell
-                            sx={{
-                              fontFamily: 'monospace',
-                              whiteSpace: 'nowrap',
-                              verticalAlign: 'top',
-                              pt: 1,
-                              fontSize: 12,
-                            }}
-                          >
-                            {formatCompactTs(entry.timestamp, useUtc)}
-                          </TableCell>
-                        )}
-                        <TableCell sx={{ py: 0.65, overflow: 'hidden' }}>
-                          <Box
-                            sx={{
-                              display: 'flex',
-                              flexWrap: 'wrap',
-                              gap: 0.6,
-                              alignItems: 'center',
-                              maxHeight: lineBreak || isExpanded ? 'none' : 50,
-                              overflow: 'hidden',
-                            }}
-                          >
-                            {extraFields.map(([k, v]) => (
                               <Box
-                                key={k}
+                                component="span"
                                 sx={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  border: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
-                                  borderRadius: 1,
-                                  overflow: 'hidden',
-                                  fontSize: 11.5,
-                                  fontFamily: 'monospace',
-                                  maxWidth: lineBreak || isExpanded ? '100%' : 360,
+                                  px: 0.65,
+                                  py: 0.1,
+                                  bgcolor: muiTheme.palette.surface.bgSubtle,
+                                  color: 'text.secondary',
+                                  borderRight: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
+                                  fontWeight: 600,
+                                  flexShrink: 0,
                                 }}
                               >
-                                <Box
-                                  component="span"
-                                  sx={{
-                                    px: 0.65,
-                                    py: 0.1,
-                                    bgcolor: muiTheme.palette.surface.bgSubtle,
-                                    color: 'text.secondary',
-                                    borderRight: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
-                                    fontWeight: 600,
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  {k}
-                                </Box>
-                                <Box
-                                  component="span"
-                                  sx={{
-                                    px: 0.65,
-                                    py: 0.1,
-                                    color: 'text.primary',
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    whiteSpace: lineBreak || isExpanded ? 'pre-wrap' : 'nowrap',
-                                    wordBreak: 'break-word',
-                                  }}
-                                >
-                                  {String(v)}
-                                </Box>
+                                {k}
                               </Box>
-                            ))}
-                          </Box>
-                        </TableCell>
-                      </TableRow>
-
-                      {isExpanded && (
-                        <TableRow>
-                          <TableCell
-                            colSpan={1 + (showLineNum ? 1 : 0) + 1 + (showLogTime ? 1 : 0) + 1}
-                            sx={{ p: 0, bgcolor: muiTheme.palette.surface.bgSubtle }}
-                          >
-                            <Box sx={{ px: 3, py: 1.25, borderBottom: `1px solid ${muiTheme.palette.surface.borderSubtle}` }}>
-                              <Stack
-                                direction="row"
-                                justifyContent="space-between"
-                                alignItems="center"
-                                sx={{ mb: 0.75 }}
+                              <Box
+                                component="span"
+                                sx={{
+                                  px: 0.65,
+                                  py: 0.1,
+                                  color: 'text.primary',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: lineBreak ? 'pre-wrap' : 'nowrap',
+                                  wordBreak: 'break-word',
+                                }}
                               >
-                                <Typography variant="caption" fontWeight={700} color="text.secondary">
-                                  Structured Log Fields ({Object.keys(flatRecord).length} fields)
-                                </Typography>
-                                <Button
-                                  size="small"
-                                  variant="text"
-                                  endIcon={<ArrowRight fontSize="small" />}
-                                  onClick={() => setSelectedLogIndex(globalIndex)}
-                                  sx={{ fontSize: 11.5, py: 0 }}
-                                >
-                                  Open Detail Drawer
-                                </Button>
-                              </Stack>
-                              <Table size="small" sx={{ bgcolor: muiTheme.palette.surface.bgSurface, borderRadius: 1 }}>
-                                <TableBody>
-                                  {Object.entries(flatRecord)
-                                    .sort(([a], [b]) => a.localeCompare(b))
-                                    .map(([k, v]) => (
-                                      <TableRow key={k} hover>
-                                        <TableCell
-                                          sx={{
-                                            width: 240,
-                                            fontFamily: 'monospace',
-                                            fontSize: 11.5,
-                                            fontWeight: 600,
-                                            color: 'text.secondary',
-                                            verticalAlign: 'top',
-                                          }}
-                                        >
-                                          {k}
-                                        </TableCell>
-                                        <TableCell
-                                          sx={{
-                                            fontFamily: 'monospace',
-                                            fontSize: 11.5,
-                                            wordBreak: 'break-word',
-                                            whiteSpace: 'pre-wrap',
-                                          }}
-                                        >
-                                          {String(v)}
-                                        </TableCell>
-                                      </TableRow>
-                                    ))}
-                                </TableBody>
-                              </Table>
+                                {String(v)}
+                              </Box>
                             </Box>
-                          </TableCell>
-                        </TableRow>
-                      )}
-                    </React.Fragment>
+                          ))}
+                        </Box>
+                      </TableCell>
+                    </TableRow>
                   );
                 })}
               </TableBody>
