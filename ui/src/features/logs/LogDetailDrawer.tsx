@@ -22,23 +22,12 @@ import type { LogLevel, VictoriaLogEntry } from '@/lib/api/logs';
 import { classifyLogLevel } from '@/lib/api/logs';
 import { JsonViewer } from '@/components/ui/JsonViewer';
 import { LOG_LEVEL_META } from './LogsHistogramChart';
+import { formatCompactTs, formatFullTsFromIso } from './logsExplorerHelpers';
 
 function formatDrawerWidth(size: 'small' | 'medium' | 'large'): string {
   if (size === 'small') return '440px';
   if (size === 'large') return '820px';
   return '620px';
-}
-
-function formatCompactTs(ts: string): string {
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return ts;
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
-  const ss = String(d.getSeconds()).padStart(2, '0');
-  const ms = String(d.getMilliseconds()).padStart(3, '0');
-  return `${mm}-${dd} ${hh}:${min}:${ss}.${ms}`;
 }
 
 function LevelBadge({ level }: { level: LogLevel }) {
@@ -67,6 +56,7 @@ export interface LogDetailDrawerProps {
   drawerSize: 'small' | 'medium' | 'large';
   drawerTab: 'table' | 'json';
   copiedJson: boolean;
+  useUtc?: boolean;
   onClose: () => void;
   onChangeSize: (size: 'small' | 'medium' | 'large') => void;
   onChangeTab: (tab: 'table' | 'json') => void;
@@ -81,6 +71,7 @@ export function LogDetailDrawer({
   drawerSize,
   drawerTab,
   copiedJson,
+  useUtc = false,
   onClose,
   onChangeSize,
   onChangeTab,
@@ -120,7 +111,7 @@ export function LogDetailDrawer({
             <Stack direction="row" spacing={1} alignItems="center">
               <LevelBadge level={classifyLogLevel(selectedEntry)} />
               <Typography variant="subtitle1" fontWeight={700} sx={{ fontFamily: 'monospace' }}>
-                {formatCompactTs(selectedEntry._time)}
+                {formatCompactTs(selectedEntry._time, useUtc)}
               </Typography>
             </Stack>
 
@@ -191,7 +182,7 @@ export function LogDetailDrawer({
                     fontWeight={600}
                     sx={{ fontFamily: 'monospace', fontSize: 12, mt: 0.25, wordBreak: 'break-word' }}
                   >
-                    {selectedEntry._time}
+                    {formatFullTsFromIso(selectedEntry._time, useUtc)}
                   </Typography>
                 </Box>
               </Stack>

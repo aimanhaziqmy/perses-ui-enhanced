@@ -1,0 +1,191 @@
+import { describe, expect, it } from 'vitest';
+
+import { formatBucketTimeLabel } from '@/lib/api/logs';
+import {
+  DEFAULT_LOGS_EXPLORER_PREFS,
+  LOGS_EXPLORER_PREFS_STORAGE_KEY,
+  buildFallbackBuckets,
+  formatCompactTs,
+  formatFullTs,
+  formatFullTsFromIso,
+  loadLogsExplorerPrefs,
+  saveLogsExplorerPrefs,
+} from '../logsExplorerHelpers';
+import {
+  MAX_QUERY_HISTORY_ITEMS,
+  QUERY_HISTORY_STORAGE_KEY,
+  appendQueryHistory,
+  clearQueryHistory,
+  filterQueryHistory,
+  loadQueryHistory,
+} from '../queryHistory';
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+  };
+}
+
+describe('timezone formatting (useUtc)', () => {
+  const iso = '2026-11-18T23:45:12.089Z';
+  const date = new Date(iso);
+
+  it('formats compact timestamps in UTC when useUtc is true and Local when false', () => {
+    expect(formatCompactTs(iso, true)).toBe('11-18 23:45:12.089');
+
+    const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+    const expectedLocal = `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
+    expect(formatCompactTs(iso, false)).toBe(expectedLocal);
+    expect(formatCompactTs('not-a-date', true)).toBe('not-a-date');
+  });
+
+  it('formats full timestamps and ISO strings in UTC and Local', () => {
+    expect(formatFullTs(date, true)).toBe('2026-11-18 23:45:12.089');
+    expect(formatFullTsFromIso(iso, true)).toBe('2026-11-18 23:45:12.089');
+    expect(formatFullTsFromIso('invalid', true)).toBe('invalid');
+
+    const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+    const expectedLocal = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
+    expect(formatFullTs(date, false)).toBe(expectedLocal);
+  });
+
+  it('formats histogram bucket labels and fallback buckets in UTC when useUtc is true', () => {
+    expect(formatBucketTimeLabel(iso, true)).toBe('23:45');
+    expect(formatBucketTimeLabel('bad-ts', true)).toBe('bad-ts');
+
+    const startMs = Date.parse('2026-11-18T23:00:00.000Z');
+    const endMs = Date.parse('2026-11-18T23:48:00.000Z');
+    const buckets = buildFallbackBuckets([], startMs, endMs, true);
+    expect(buckets).toHaveLength(48);
+    expect(buckets[0].label).toBe('23:00');
+    expect(buckets[1].label).toBe('23:01');
+  });
+});
+
+describe('logs explorer display preferences persistence', () => {
+  it('saves and loads valid preferences and falls back safely on invalid/corrupt data', () => {
+    const storage = createMemoryStorage();
+    expect(loadLogsExplorerPrefs(storage)).toEqual(DEFAULT_LOGS_EXPLORER_PREFS);
+
+    const custom = {
+      useUtc: true,
+      displayMode: 'table' as const,
+      lineBreak: true,
+      showLineNum: false,
+      showLogTime: false,
+      rowsPerPage: 50,
+      drawerSize: 'large' as const,
+      showChart: false,
+      histogramGroupBy: 'container' as const,
+    };
+    saveLogsExplorerPrefs(custom, storage);
+    expect(loadLogsExplorerPrefs(storage)).toEqual(custom);
+
+    storage.setItem(LOGS_EXPLORER_PREFS_STORAGE_KEY, '{corrupt json');
+    expect(loadLogsExplorerPrefs(storage)).toEqual(DEFAULT_LOGS_EXPLORER_PREFS);
+
+    storage.setItem(
+      LOGS_EXPLORER_PREFS_STORAGE_KEY,
+      JSON.stringify({ rowsPerPage: 999, displayMode: 'invalid', useUtc: true }),
+    );
+    expect(loadLogsExplorerPrefs(storage)).toEqual({
+      ...DEFAULT_LOGS_EXPLORER_PREFS,
+      useUtc: true,
+    });
+  });
+});
+
+describe('query history ring buffer', () => {
+  it('appends newest entries first and enforces the 100-entry ring buffer cap', () => {
+    const storage = createMemoryStorage();
+
+    for (let i = 1; i <= 105; i++) {
+      appendQueryHistory(
+        {
+          id: `id-${i}`,
+          timestamp: `2026-11-18T10:00:${String(i % 60).padStart(2, '0')}Z`,
+          targetKey: 'global:victorialogs',
+          query: `level:="error" #${i}`,
+          rangeMinutes: 60,
+          durationMs: 12,
+          count: i,
+        },
+        storage,
+      );
+    }
+
+    const loaded = loadQueryHistory(storage);
+    expect(loaded).toHaveLength(MAX_QUERY_HISTORY_ITEMS);
+    expect(loaded[0].id).toBe('id-105');
+    expect(loaded[loaded.length - 1].id).toBe('id-6');
+  });
+
+  it('normalizes empty query, filters by query or targetKey, and clears history', () => {
+    const storage = createMemoryStorage();
+
+    appendQueryHistory(
+      {
+        id: 'a',
+        timestamp: '2026-11-18T10:00:00.000Z',
+        targetKey: 'global:prod-logs',
+        query: '   ',
+        rangeMinutes: 15,
+        durationMs: -5,
+        count: 42,
+      },
+      storage,
+    );
+    appendQueryHistory(
+      {
+        id: 'b',
+        timestamp: '2026-11-18T10:05:00.000Z',
+        targetKey: 'project:staging:vl',
+        query: 'stream:="k8s_events" OOMKilled',
+        rangeMinutes: 60,
+        durationMs: 88,
+        count: 3,
+      },
+      storage,
+    );
+
+    const all = loadQueryHistory(storage);
+    expect(all[1].query).toBe('*');
+    expect(all[1].durationMs).toBe(0);
+
+    expect(filterQueryHistory(all, 'oomkilled')).toHaveLength(1);
+    expect(filterQueryHistory(all, 'prod-logs')).toHaveLength(1);
+    expect(filterQueryHistory(all, '')).toHaveLength(2);
+
+    const cleared = clearQueryHistory(storage);
+    expect(cleared).toEqual([]);
+    expect(storage.getItem(QUERY_HISTORY_STORAGE_KEY)).toBeNull();
+    expect(loadQueryHistory(storage)).toEqual([]);
+  });
+
+  it('handles corrupt JSON or invalid items in storage gracefully', () => {
+    const storage = createMemoryStorage();
+    storage.setItem(QUERY_HISTORY_STORAGE_KEY, 'not-json');
+    expect(loadQueryHistory(storage)).toEqual([]);
+
+    storage.setItem(QUERY_HISTORY_STORAGE_KEY, JSON.stringify([{ bad: true }, null]));
+    expect(loadQueryHistory(storage)).toEqual([]);
+  });
+});

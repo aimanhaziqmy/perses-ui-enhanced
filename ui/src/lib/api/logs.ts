@@ -301,6 +301,16 @@ export async function fetchVictoriaLogsChunked(options: {
     : { entries, count: total, truncatedByMax };
 }
 
+export function formatBucketTimeLabel(tsOrDate: string | Date, useUtc = false): string {
+  const d = tsOrDate instanceof Date ? tsOrDate : new Date(tsOrDate);
+  if (Number.isNaN(d.getTime())) {
+    return typeof tsOrDate === 'string' ? tsOrDate : '';
+  }
+  const hh = useUtc ? d.getUTCHours() : d.getHours();
+  const min = useUtc ? d.getUTCMinutes() : d.getMinutes();
+  return `${String(hh).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
 export async function queryVictoriaLogsHits(
   query: string,
   startIso: string,
@@ -308,6 +318,7 @@ export async function queryVictoriaLogsHits(
   stepSeconds: number,
   target: DatasourceTarget | string,
   signal?: AbortSignal,
+  useUtc = false,
 ): Promise<VictoriaLogHitBucket[]> {
   const params = new URLSearchParams({
     query: query.trim() || '*',
@@ -354,7 +365,7 @@ export async function queryVictoriaLogsHits(
         : new Date(d.getTime() + stepSeconds * 1000);
     const label = Number.isNaN(d.getTime())
       ? timestamp
-      : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      : formatBucketTimeLabel(d, useUtc);
     return {
       timestamp,
       endTimestamp: Number.isNaN(endDate.getTime()) ? timestamp : endDate.toISOString(),
@@ -384,6 +395,7 @@ export async function queryVictoriaLogsFieldHistogram(
   field: 'kubernetes.container_name' | '_stream',
   fieldsLimit = 10,
   signal?: AbortSignal,
+  useUtc = false,
 ): Promise<{ buckets: VictoriaLogGroupHitBucket[]; seriesKeys: string[] }> {
   const safeStep = Math.max(1, stepSeconds);
   const params = new URLSearchParams({
@@ -448,7 +460,7 @@ export async function queryVictoriaLogsFieldHistogram(
         : new Date(d.getTime() + safeStep * 1000);
     const label = Number.isNaN(d.getTime())
       ? timestamp
-      : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      : formatBucketTimeLabel(d, useUtc);
     const count = Object.values(groups).reduce((sum, n) => sum + n, 0);
     return {
       timestamp,
@@ -525,6 +537,7 @@ export async function queryVictoriaLogsLevelHistogram(
   target: DatasourceTarget | string,
   selectedLevels?: LogLevel[],
   signal?: AbortSignal,
+  useUtc = false,
 ): Promise<{ buckets: VictoriaLogHitBucket[]; stacked: boolean }> {
   const safeStep = Math.max(1, stepSeconds);
   const startMs = new Date(startIso).getTime();
@@ -606,7 +619,7 @@ export async function queryVictoriaLogsLevelHistogram(
           buckets.push({
             timestamp: new Date(Math.max(startMs, slot)).toISOString(),
             endTimestamp: dEnd.toISOString(),
-            label: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+            label: formatBucketTimeLabel(d, useUtc),
             count,
             counts,
           });
@@ -622,7 +635,7 @@ export async function queryVictoriaLogsLevelHistogram(
     }
   }
 
-  const hits = await queryVictoriaLogsHits(query, startIso, endIso, safeStep, target, signal);
+  const hits = await queryVictoriaLogsHits(query, startIso, endIso, safeStep, target, signal, useUtc);
   return { buckets: hits, stacked: false };
 }
 

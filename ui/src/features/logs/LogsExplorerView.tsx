@@ -37,6 +37,7 @@ import ArrowRight from 'mdi-material-ui/ArrowRight';
 import Close from 'mdi-material-ui/Close';
 import DeleteSweep from 'mdi-material-ui/DeleteSweep';
 import Download from 'mdi-material-ui/Download';
+import History from 'mdi-material-ui/History';
 import PencilOutline from 'mdi-material-ui/PencilOutline';
 import Plus from 'mdi-material-ui/Plus';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -78,6 +79,7 @@ import { VictoriaLogsBrandIcon } from '@/components/ui/BrandIcons';
 import { LogDetailDrawer } from './LogDetailDrawer';
 import { LogsHistogramChart } from './LogsHistogramChart';
 import { LogsPresetDialogs } from './components/LogsPresetDialogs';
+import { QueryHistoryDrawer } from './components/QueryHistoryDrawer';
 import { MAX_LIVE_BUFFER_LINES, useLiveTail } from './hooks/useLiveTail';
 import { useLogTabs } from './hooks/useLogTabs';
 import {
@@ -88,7 +90,11 @@ import {
   buildFallbackBuckets,
   formatCompactTs,
   formatFullTs,
+  loadLogsExplorerPrefs,
+  saveLogsExplorerPrefs,
 } from './logsExplorerHelpers';
+import type { QueryHistoryEntry } from './queryHistory';
+import { appendQueryHistory, clearQueryHistory, loadQueryHistory } from './queryHistory';
 
 export function LogsExplorerView({
   initialQuery = '*',
@@ -120,20 +126,26 @@ export function LogsExplorerView({
     [vlTargets, selectedTargetKey],
   );
 
+  const initialPrefs = useMemo(() => loadLogsExplorerPrefs(), []);
+
   const [executedNonce, setExecutedNonce] = useState<number>(1);
-  const [showChart, setShowChart] = useState<boolean>(true);
-  const [displayMode, setDisplayMode] = useState<'original' | 'table'>('original');
-  const [lineBreak, setLineBreak] = useState<boolean>(false);
-  const [showLineNum, setShowLineNum] = useState<boolean>(true);
-  const [showLogTime, setShowLogTime] = useState<boolean>(true);
+  const [useUtc, setUseUtc] = useState<boolean>(initialPrefs.useUtc);
+  const [showChart, setShowChart] = useState<boolean>(initialPrefs.showChart);
+  const [displayMode, setDisplayMode] = useState<'original' | 'table'>(initialPrefs.displayMode);
+  const [lineBreak, setLineBreak] = useState<boolean>(initialPrefs.lineBreak);
+  const [showLineNum, setShowLineNum] = useState<boolean>(initialPrefs.showLineNum);
+  const [showLogTime, setShowLogTime] = useState<boolean>(initialPrefs.showLogTime);
   const [page, setPage] = useState<number>(0);
-  const [rowsPerPage, setRowsPerPage] = useState<number>(30);
+  const [rowsPerPage, setRowsPerPage] = useState<number>(initialPrefs.rowsPerPage);
   const [cursorStack, setCursorStack] = useState<string[]>([]);
   const [expandedRows, setExpandedRows] = useState<Record<number, boolean>>({});
   const [selectedLogIndex, setSelectedLogIndex] = useState<number | null>(null);
-  const [drawerSize, setDrawerSize] = useState<'small' | 'medium' | 'large'>('medium');
+  const [drawerSize, setDrawerSize] = useState<'small' | 'medium' | 'large'>(initialPrefs.drawerSize);
   const [drawerTab, setDrawerTab] = useState<'table' | 'json'>('table');
   const [copiedJson, setCopiedJson] = useState<boolean>(false);
+  const [historyOpen, setHistoryOpen] = useState<boolean>(false);
+  const [historyEntries, setHistoryEntries] = useState<QueryHistoryEntry[]>(() => loadQueryHistory());
+  const lastRecordedResultRef = useRef<LogQueryResult | null>(null);
 
   const resetPaginationAndSelection = useCallback(() => {
     setCursorStack([]);
@@ -266,7 +278,35 @@ export function LogsExplorerView({
 
   const spanSeconds = Math.max(1, Math.round((endDate.getTime() - startDate.getTime()) / 1000));
   const stepSeconds = Math.max(1, Math.round(spanSeconds / 50));
-  const [histogramGroupBy, setHistogramGroupBy] = useState<HistogramGroupBy>('level');
+  const [histogramGroupBy, setHistogramGroupBy] = useState<HistogramGroupBy>(initialPrefs.histogramGroupBy);
+
+  useEffect(() => {
+    saveLogsExplorerPrefs({
+      useUtc,
+      displayMode,
+      lineBreak,
+      showLineNum,
+      showLogTime,
+      rowsPerPage,
+      drawerSize,
+      showChart,
+      histogramGroupBy,
+    });
+  }, [useUtc, displayMode, lineBreak, showLineNum, showLogTime, rowsPerPage, drawerSize, showChart, histogramGroupBy]);
+
+  useEffect(() => {
+    if (liveMode || !logsResult || cursorStack.length > 0 || !selectedTargetKey) return;
+    if (lastRecordedResultRef.current === logsResult) return;
+    lastRecordedResultRef.current = logsResult;
+    const next = appendQueryHistory({
+      targetKey: selectedTargetKey,
+      query: debouncedQuery,
+      rangeMinutes: activeTab.rangeMinutes,
+      durationMs: logsResult.durationMs,
+      count: logsResult.entries.length,
+    });
+    setHistoryEntries(next);
+  }, [liveMode, logsResult, cursorStack.length, selectedTargetKey, debouncedQuery, activeTab.rangeMinutes]);
 
   const { data: groupHistogramData } = useQuery<
     { buckets: VictoriaLogGroupHitBucket[]; seriesKeys: string[] },
@@ -325,8 +365,8 @@ export function LogsExplorerView({
     if (histogramData && histogramData.buckets.length > 0) {
       return histogramData.buckets;
     }
-    return buildFallbackBuckets(logsResult?.entries ?? [], startDate.getTime(), endDate.getTime());
-  }, [histogramData, logsResult?.entries, startDate, endDate]);
+    return buildFallbackBuckets(logsResult?.entries ?? [], startDate.getTime(), endDate.getTime(), useUtc);
+  }, [histogramData, logsResult?.entries, startDate, endDate, useUtc]);
 
   const levelTotals = useMemo(() => {
     const totals: Record<LogLevel, number> = { error: 0, warning: 0, info: 0, debug: 0, other: 0 };
@@ -422,6 +462,36 @@ export function LogsExplorerView({
     setExpandedRows({});
     setSelectedLogIndex(null);
     setExecutedNonce((n) => n + 1);
+  };
+
+  const handleLoadHistoryInActiveTab = (item: QueryHistoryEntry) => {
+    if (item.targetKey && vlTargets.some((t) => datasourceTargetKey(t) === item.targetKey)) {
+      setSelectedTargetKey(item.targetKey);
+    }
+    updateActiveTab({
+      query: item.query,
+      rangeMinutes: item.rangeMinutes,
+      customStartIso: undefined,
+      customEndIso: undefined,
+    });
+    setDebouncedQuery(item.query);
+    resetPaginationAndSelection();
+    setExpandedRows({});
+    setExecutedNonce((n) => n + 1);
+    setHistoryOpen(false);
+  };
+
+  const handleOpenHistoryInNewTab = (item: QueryHistoryEntry) => {
+    if (item.targetKey && vlTargets.some((t) => datasourceTargetKey(t) === item.targetKey)) {
+      setSelectedTargetKey(item.targetKey);
+    }
+    addTab({ query: item.query, rangeMinutes: item.rangeMinutes });
+    setExecutedNonce((n) => n + 1);
+    setHistoryOpen(false);
+  };
+
+  const handleClearHistory = () => {
+    setHistoryEntries(clearQueryHistory());
   };
 
   const toggleRowExpand = (globalIdx: number, e: React.MouseEvent) => {
@@ -761,7 +831,7 @@ export function LogsExplorerView({
             ))}
           </Tabs>
           <Tooltip title="Add new query tab">
-            <IconButton size="small" onClick={addTab} sx={{ ml: 0.5 }}>
+            <IconButton size="small" onClick={() => addTab()} sx={{ ml: 0.5 }}>
               <Plus fontSize="small" />
             </IconButton>
           </Tooltip>
@@ -898,12 +968,35 @@ export function LogsExplorerView({
               </Select>
             </FormControl>
 
+            <ToggleButtonGroup
+              size="small"
+              exclusive
+              value={useUtc ? 'utc' : 'local'}
+              onChange={(_, val: 'local' | 'utc' | null) => {
+                if (val) setUseUtc(val === 'utc');
+              }}
+              aria-label="Timezone mode"
+              sx={{
+                flexShrink: 0,
+                '& .MuiToggleButton-root': {
+                  px: 1.1,
+                  py: 0.4,
+                  fontSize: 12,
+                  textTransform: 'none',
+                  fontWeight: 600,
+                },
+              }}
+            >
+              <ToggleButton value="local">Local</ToggleButton>
+              <ToggleButton value="utc">UTC</ToggleButton>
+            </ToggleButtonGroup>
+
             {activeTab.customStartIso && activeTab.customEndIso && (
               <Chip
                 size="small"
                 color="primary"
                 onDelete={clearCustomZoom}
-                label={`Zoom: ${formatCompactTs(activeTab.customStartIso)} ~ ${formatCompactTs(activeTab.customEndIso)}`}
+                label={`Zoom: ${formatCompactTs(activeTab.customStartIso, useUtc)} ~ ${formatCompactTs(activeTab.customEndIso, useUtc)}`}
                 sx={{ alignSelf: 'center', fontFamily: 'monospace', fontSize: 11.5 }}
               />
             )}
@@ -954,6 +1047,17 @@ export function LogsExplorerView({
               sx={{ px: 2, whiteSpace: 'nowrap' }}
             >
               {liveMode ? 'Live (ON)' : 'Live'}
+            </Button>
+
+            <Button
+              size="small"
+              variant="outlined"
+              color="inherit"
+              startIcon={<History fontSize="small" />}
+              onClick={() => setHistoryOpen(true)}
+              sx={{ px: 1.5, whiteSpace: 'nowrap' }}
+            >
+              History
             </Button>
           </Stack>
 
@@ -1013,8 +1117,9 @@ export function LogsExplorerView({
             onChangeGroupBy={setHistogramGroupBy}
             levelTotals={levelTotals}
             maxBucketCount={maxBucketCount}
-            startLabel={formatFullTs(startDate)}
-            endLabel={formatFullTs(endDate)}
+            startLabel={formatFullTs(startDate, useUtc)}
+            endLabel={formatFullTs(endDate, useUtc)}
+            useUtc={useUtc}
             showChart={showChart}
             onToggleShowChart={() => setShowChart((prev) => !prev)}
             onZoomToBucket={handleZoomToBucket}
@@ -1247,7 +1352,7 @@ export function LogsExplorerView({
                           variant="caption"
                           sx={{ width: 138, flexShrink: 0, fontFamily: 'monospace', color: 'text.secondary', whiteSpace: 'nowrap', pt: 0.15 }}
                         >
-                          {formatCompactTs(entry.timestamp)}
+                          {formatCompactTs(entry.timestamp, useUtc)}
                         </Typography>
                       )}
                       {displayMode === 'table' && (
@@ -1367,7 +1472,7 @@ export function LogsExplorerView({
                               fontSize: 12,
                             }}
                           >
-                            {formatCompactTs(entry.timestamp)}
+                            {formatCompactTs(entry.timestamp, useUtc)}
                           </TableCell>
                         )}
                         <TableCell sx={{ py: 0.65, overflow: 'hidden' }}>
@@ -1498,41 +1603,60 @@ export function LogsExplorerView({
             </Table>
           </TableContainer>
         ) : (
-          <TableContainer sx={{ maxHeight: 580 }}>
-            <Table size="small" stickyHeader>
+          <TableContainer sx={{ maxHeight: 580, overflowX: 'hidden' }}>
+            <Table size="small" stickyHeader sx={{ tableLayout: 'fixed', width: '100%' }}>
               <TableHead>
                 <TableRow>
+                  {showLineNum && <TableCell width={56}>Lines</TableCell>}
                   <TableCell width={70}>Level</TableCell>
-                  <TableCell width={160}>Timestamp</TableCell>
-                  <TableCell width={200}>Namespace / Pod</TableCell>
+                  {showLogTime && <TableCell width={160}>Log time</TableCell>}
+                  <TableCell width={180}>Namespace / Pod</TableCell>
                   <TableCell>Message</TableCell>
-                  <TableCell width={220}>Stream</TableCell>
+                  <TableCell width={200}>Stream</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
                 {pagedEntries.map((entry, idx) => {
                   const globalIndex = page * rowsPerPage + idx;
+                  const rowNumber = globalIndex + 1;
+                  const cellWrapSx = {
+                    whiteSpace: lineBreak ? 'pre-wrap' : 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    wordBreak: 'break-word',
+                    verticalAlign: 'top',
+                  } as const;
                   return (
                     <TableRow
-                      key={`${entry.timestamp}-${idx}`}
+                      key={`${entry.timestamp}-${rowNumber}`}
                       hover
                       selected={selectedLogIndex === globalIndex}
                       onClick={() => setSelectedLogIndex(globalIndex)}
-                      sx={{ cursor: 'pointer' }}
+                      sx={{
+                        cursor: 'pointer',
+                        '&.Mui-selected': { bgcolor: muiTheme.palette.surface.bgActiveNav },
+                      }}
                     >
-                      <TableCell>
+                      {showLineNum && (
+                        <TableCell sx={{ fontFamily: 'monospace', color: 'text.secondary', verticalAlign: 'top' }}>
+                          {rowNumber}
+                        </TableCell>
+                      )}
+                      <TableCell sx={{ verticalAlign: 'top' }}>
                         <LevelBadge level={entry.severity} />
                       </TableCell>
-                      <TableCell sx={{ fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
-                        {formatCompactTs(entry.timestamp)}
-                      </TableCell>
-                      <TableCell sx={{ fontFamily: 'monospace', fontSize: 11.5 }}>
+                      {showLogTime && (
+                        <TableCell sx={{ fontFamily: 'monospace', whiteSpace: 'nowrap', verticalAlign: 'top', fontSize: 12 }}>
+                          {formatCompactTs(entry.timestamp, useUtc)}
+                        </TableCell>
+                      )}
+                      <TableCell sx={{ fontFamily: 'monospace', fontSize: 11.5, ...cellWrapSx }}>
                         {[entry.namespace, entry.pod].filter(Boolean).join(' / ') || '-'}
                       </TableCell>
-                      <TableCell sx={{ fontFamily: 'monospace', fontSize: 12, wordBreak: 'break-word' }}>
+                      <TableCell sx={{ fontFamily: 'monospace', fontSize: 12, ...cellWrapSx }}>
                         {entry.message}
                       </TableCell>
-                      <TableCell sx={{ fontFamily: 'monospace', fontSize: 11, color: 'text.secondary' }}>
+                      <TableCell sx={{ fontFamily: 'monospace', fontSize: 11, color: 'text.secondary', ...cellWrapSx }}>
                         {entry.stream}
                       </TableCell>
                     </TableRow>
@@ -1641,11 +1765,26 @@ export function LogsExplorerView({
         drawerSize={drawerSize}
         drawerTab={drawerTab}
         copiedJson={copiedJson}
+        useUtc={useUtc}
         onClose={() => setSelectedLogIndex(null)}
         onChangeSize={setDrawerSize}
         onChangeTab={setDrawerTab}
         onCopyJson={() => void handleCopyJson()}
         onAppendFieldFilter={appendFieldFilter}
+      />
+
+      <QueryHistoryDrawer
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        entries={historyEntries}
+        useUtc={useUtc}
+        resolveTargetLabel={(key) => {
+          const match = vlTargets.find((t) => datasourceTargetKey(t) === key);
+          return match ? `${match.displayName} (${match.scope === 'global' ? 'Global' : match.project})` : key;
+        }}
+        onLoadInActiveTab={handleLoadHistoryInActiveTab}
+        onOpenInNewTab={handleOpenHistoryInNewTab}
+        onClearHistory={handleClearHistory}
       />
     </Stack>
   );

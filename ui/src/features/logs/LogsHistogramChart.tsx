@@ -9,7 +9,7 @@ import type React from 'react';
 import { useCallback, useMemo, useRef } from 'react';
 
 import type { HistogramGroupBy, LogLevel, VictoriaLogGroupHitBucket, VictoriaLogHitBucket } from '@/lib/api/logs';
-import { ALL_LOG_LEVELS } from '@/lib/api/logs';
+import { ALL_LOG_LEVELS, formatBucketTimeLabel } from '@/lib/api/logs';
 
 echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer]);
 
@@ -94,6 +94,7 @@ export interface LogsHistogramChartProps {
   maxBucketCount: number;
   startLabel: string;
   endLabel: string;
+  useUtc?: boolean;
   showChart: boolean;
   onToggleShowChart: () => void;
   onZoomToBucket: (bucket: { timestamp: string; endTimestamp: string }) => void;
@@ -109,6 +110,7 @@ export function LogsHistogramChart({
   maxBucketCount,
   startLabel,
   endLabel,
+  useUtc = false,
   showChart,
   onToggleShowChart,
   onZoomToBucket,
@@ -132,7 +134,7 @@ export function LogsHistogramChart({
   }, [isGrouped, groupBuckets, maxBucketCount]);
 
   const option = useMemo(() => {
-    const labels = activeBuckets.map((b) => b.label);
+    const labels = activeBuckets.map((b) => (b.timestamp ? formatBucketTimeLabel(b.timestamp, useUtc) : b.label));
     const axisLabelColor = theme.palette.text.secondary;
     const splitLineColor = theme.palette.surface.borderSubtle;
 
@@ -176,7 +178,13 @@ export function LogsHistogramChart({
             const d = new Date(iso);
             if (Number.isNaN(d.getTime())) return iso;
             const pad = (n: number) => String(n).padStart(2, '0');
-            return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+            const yyyy = useUtc ? d.getUTCFullYear() : d.getFullYear();
+            const mm = (useUtc ? d.getUTCMonth() : d.getMonth()) + 1;
+            const dd = useUtc ? d.getUTCDate() : d.getDate();
+            const hh = useUtc ? d.getUTCHours() : d.getHours();
+            const min = useUtc ? d.getUTCMinutes() : d.getMinutes();
+            const ss = useUtc ? d.getUTCSeconds() : d.getSeconds();
+            return `${yyyy}-${pad(mm)}-${pad(dd)} ${pad(hh)}:${pad(min)}:${pad(ss)}`;
           };
           const rows = isGrouped
             ? params
@@ -231,7 +239,7 @@ export function LogsHistogramChart({
       },
       series,
     };
-  }, [activeBuckets, buckets, groupBuckets, groupBy, groupSeriesKeys, isGrouped, theme.palette.surface.borderSubtle, theme.palette.text.secondary]);
+  }, [activeBuckets, buckets, groupBuckets, groupBy, groupSeriesKeys, isGrouped, theme.palette.surface.borderSubtle, theme.palette.text.secondary, useUtc]);
 
   const handleChartClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
