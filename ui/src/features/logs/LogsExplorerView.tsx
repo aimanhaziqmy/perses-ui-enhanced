@@ -1643,7 +1643,7 @@ export function LogsExplorerView({
             onIncludeFilter={appendFieldFilter}
             onExcludeFilter={excludeFieldFilter}
           />
-          <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {!liveMode && loadingLogs ? (
           <Stack alignItems="center" justifyContent="center" spacing={1} sx={{ py: 8 }}>
             <CircularProgress size={26} />
@@ -1799,7 +1799,7 @@ export function LogsExplorerView({
             )}
           </Box>
         ) : displayMode === 'original' ? (
-          <TableContainer sx={{ maxHeight: 580, overflowX: 'hidden' }}>
+          <TableContainer sx={{ maxHeight: 580, flex: 1, overflowX: 'hidden' }}>
             <Table size="small" stickyHeader sx={{ tableLayout: 'fixed', width: '100%' }}>
               <TableHead>
                 <TableRow>
@@ -1992,7 +1992,7 @@ export function LogsExplorerView({
             </Table>
           </TableContainer>
         ) : (
-          <TableContainer sx={{ maxHeight: 580, overflowX: 'auto' }}>
+          <TableContainer sx={{ maxHeight: 580, flex: 1, overflowX: 'auto' }}>
             <Table size="small" stickyHeader sx={{ tableLayout: 'fixed', minWidth: '100%' }}>
               <TableHead>
                 <TableRow>

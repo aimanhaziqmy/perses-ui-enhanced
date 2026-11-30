@@ -349,7 +349,7 @@ export function LogsFieldsSidebar({
         bgcolor: theme.palette.surface.bgSurface,
         display: 'flex',
         flexDirection: 'column',
-        maxHeight: { xs: 320, md: 640 },
+        maxHeight: { xs: 320, md: 580 },
       }}
     >
       <Stack
