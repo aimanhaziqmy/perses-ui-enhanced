@@ -41,12 +41,13 @@ import Close from 'mdi-material-ui/Close';
 import DeleteSweep from 'mdi-material-ui/DeleteSweep';
 import Download from 'mdi-material-ui/Download';
 import History from 'mdi-material-ui/History';
+import LockOutline from 'mdi-material-ui/LockOutline';
 import Magnify from 'mdi-material-ui/Magnify';
 import PencilOutline from 'mdi-material-ui/PencilOutline';
 import Plus from 'mdi-material-ui/Plus';
 import TableColumn from 'mdi-material-ui/TableColumn';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { datasourceTargetKey, useDatasourceTargets } from '@/lib/api/datasources';
@@ -80,6 +81,11 @@ import {
   setLocalLogPresets,
 } from '@/lib/api/logs';
 import { queryKeys } from '@/lib/api/queryKeys';
+import {
+  describeActiveNamespaceScope,
+  getEnforcedNamespaces,
+  subscribeEnforcedNamespaces,
+} from '@/lib/api/workspace';
 import type {
   LogDatasourceAdapter,
   LogQueryResult,
@@ -131,6 +137,11 @@ export function LogsExplorerView({
   const muiTheme = useTheme();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const enforcedNamespaces = useSyncExternalStore(subscribeEnforcedNamespaces, getEnforcedNamespaces);
+  const activeScope = useMemo(
+    () => describeActiveNamespaceScope(enforcedNamespaces, lockedNamespace),
+    [enforcedNamespaces, lockedNamespace],
+  );
 
   const { targets: vlTargets, isLoading: loadingDatasources } = useDatasourceTargets('VictoriaLogsDatasource');
   const [selectedTargetKey, setSelectedTargetKey] = useState<string>('');
@@ -1022,7 +1033,19 @@ export function LogsExplorerView({
             </IconButton>
           </Tooltip>
           <Box sx={{ flexGrow: 1 }} />
-          <Stack direction="row" spacing={1} alignItems="center" sx={{ py: 0.5 }}>
+          <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap sx={{ py: 0.5 }}>
+            {activeScope.isScoped && (
+              <Tooltip title={activeScope.description}>
+                <Chip
+                  size="small"
+                  icon={<LockOutline sx={{ fontSize: 14 }} />}
+                  color={activeScope.mode === 'no-workspace' ? 'warning' : 'info'}
+                  variant="outlined"
+                  label={activeScope.label}
+                  sx={{ height: 24, fontSize: 11.5, fontWeight: 500 }}
+                />
+              </Tooltip>
+            )}
             <VictoriaLogsBrandIcon size={16} />
             <FormControl size="small" sx={{ minWidth: 185 }}>
               <Select

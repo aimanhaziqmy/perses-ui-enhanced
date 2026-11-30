@@ -34,14 +34,109 @@ export interface UserWorkspaceScope {
 
 export const NO_WORKSPACE_SENTINEL = '__no_workspace_assigned__';
 
+export type ActiveNamespaceScopeMode = 'unscoped' | 'scoped' | 'no-workspace';
+
+export interface ActiveNamespaceScopeSummary {
+  mode: ActiveNamespaceScopeMode;
+  isScoped: boolean;
+  namespaces: string[];
+  shortLabel: string;
+  label: string;
+  description: string;
+}
+
 let enforcedNamespaces: string[] | null = null;
+const scopeListeners = new Set<() => void>();
+
+export function subscribeEnforcedNamespaces(listener: () => void): () => void {
+  scopeListeners.add(listener);
+  return () => {
+    scopeListeners.delete(listener);
+  };
+}
 
 export function setEnforcedNamespaces(namespaces: string[] | null): void {
-  enforcedNamespaces = namespaces && namespaces.length > 0 ? [...namespaces] : namespaces === null ? null : [NO_WORKSPACE_SENTINEL];
+  enforcedNamespaces =
+    namespaces && namespaces.length > 0 ? [...namespaces] : namespaces === null ? null : [NO_WORKSPACE_SENTINEL];
+  for (const listener of scopeListeners) {
+    listener();
+  }
 }
 
 export function getEnforcedNamespaces(): string[] | null {
   return enforcedNamespaces;
+}
+
+export function describeActiveNamespaceScope(
+  namespaces?: string[] | null,
+  lockedNamespace?: string,
+): ActiveNamespaceScopeSummary {
+  const active = namespaces !== undefined ? namespaces : enforcedNamespaces;
+  const trimmedLocked = lockedNamespace?.trim() || '';
+
+  if (active === null) {
+    if (trimmedLocked) {
+      return {
+        mode: 'scoped',
+        isScoped: true,
+        namespaces: [trimmedLocked],
+        shortLabel: trimmedLocked,
+        label: `Active Scope: ${trimmedLocked}`,
+        description: `Queries are locked to namespace "${trimmedLocked}" via workspace context (with server-side Nginx njs + UI workspace enforcement when active).`,
+      };
+    }
+    return {
+      mode: 'unscoped',
+      isScoped: false,
+      namespaces: [],
+      shortLabel: 'Cluster-wide',
+      label: 'Active Scope: Cluster-wide',
+      description:
+        'Unscoped (cluster-wide) access. No workspace namespace filter is enforced by the UI or server-side Nginx njs proxy.',
+    };
+  }
+
+  const validNs = Array.from(
+    new Set(active.map((ns) => ns.trim()).filter((ns) => Boolean(ns) && ns !== NO_WORKSPACE_SENTINEL)),
+  );
+
+  if (validNs.length === 0) {
+    return {
+      mode: 'no-workspace',
+      isScoped: true,
+      namespaces: [],
+      shortLabel: 'No workspace',
+      label: 'Active Scope: No workspace assigned',
+      description:
+        'No workspace is assigned to your account. Queries are blocked by both UI workspace enforcement and server-side Nginx njs.',
+    };
+  }
+
+  const effectiveNs = trimmedLocked && validNs.includes(trimmedLocked) ? [trimmedLocked] : validNs;
+
+  if (effectiveNs.length === 1) {
+    const ns = effectiveNs[0];
+    return {
+      mode: 'scoped',
+      isScoped: true,
+      namespaces: effectiveNs,
+      shortLabel: ns,
+      label: `Active Scope: ${ns}`,
+      description: `Queries are locked to namespace "${ns}" by server-side Nginx njs and UI workspace enforcement.`,
+    };
+  }
+
+  const preview =
+    effectiveNs.length <= 2 ? effectiveNs.join(', ') : `${effectiveNs[0]}, ${effectiveNs[1]} +${effectiveNs.length - 2}`;
+
+  return {
+    mode: 'scoped',
+    isScoped: true,
+    namespaces: effectiveNs,
+    shortLabel: preview,
+    label: `Active Scope: ${preview}`,
+    description: `Queries are scoped to ${effectiveNs.length} namespaces (${effectiveNs.join(', ')}) by server-side Nginx njs and UI workspace enforcement.`,
+  };
 }
 
 export function getNamespaceScopeKey(namespaces?: string[] | null): string {

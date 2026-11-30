@@ -27,11 +27,13 @@ import { getResourceDisplayName } from '@perses-dev/components';
 import AlertCircle from 'mdi-material-ui/AlertCircle';
 import CheckCircle from 'mdi-material-ui/CheckCircle';
 import DeleteOutline from 'mdi-material-ui/DeleteOutline';
+import LockOutline from 'mdi-material-ui/LockOutline';
 import PencilOutline from 'mdi-material-ui/PencilOutline';
 import Plus from 'mdi-material-ui/Plus';
 import Refresh from 'mdi-material-ui/Refresh';
+import ShieldCheck from 'mdi-material-ui/ShieldCheck';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
 import type { DatasourceProbeResult } from '@/lib/api/datasources';
 import {
@@ -48,6 +50,11 @@ import {
 } from '@/lib/api/datasources';
 import { ForbiddenError } from '@/lib/api/http';
 import { fetchProjects } from '@/lib/api/projects';
+import {
+  describeActiveNamespaceScope,
+  getEnforcedNamespaces,
+  subscribeEnforcedNamespaces,
+} from '@/lib/api/workspace';
 import { JaegerBrandIcon, PrometheusBrandIcon, VictoriaLogsBrandIcon } from '@/components/ui/BrandIcons';
 import { DatasourceDialogs, type DatasourceFormState, type UnifiedDatasourceItem } from './DatasourceDialogs';
 
@@ -120,6 +127,8 @@ export function DatasourcesView({
   const canCreateAny = canManage();
   const muiTheme = useTheme();
   const queryClient = useQueryClient();
+  const enforcedNamespaces = useSyncExternalStore(subscribeEnforcedNamespaces, getEnforcedNamespaces);
+  const activeScope = useMemo(() => describeActiveNamespaceScope(enforcedNamespaces), [enforcedNamespaces]);
 
   const {
     data: projects = [],
@@ -440,6 +449,29 @@ export function DatasourcesView({
                 ))}
               </Select>
             </FormControl>
+
+            <Tooltip title={activeScope.description}>
+              <Chip
+                size="small"
+                icon={
+                  activeScope.isScoped ? (
+                    <LockOutline sx={{ fontSize: 14 }} />
+                  ) : (
+                    <ShieldCheck sx={{ fontSize: 14 }} />
+                  )
+                }
+                color={
+                  activeScope.mode === 'no-workspace'
+                    ? 'warning'
+                    : activeScope.isScoped
+                      ? 'info'
+                      : 'default'
+                }
+                variant="outlined"
+                label={activeScope.label}
+                sx={{ height: 26, fontSize: 11.5, fontWeight: 500 }}
+              />
+            </Tooltip>
           </Stack>
 
           <Stack direction="row" spacing={1} alignItems="center">

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   NO_WORKSPACE_SENTINEL,
+  describeActiveNamespaceScope,
   getNamespaceScopeKey,
   injectLogsQLNamespaceFilter,
   injectPromQLNamespaceFilter,
@@ -8,6 +9,7 @@ import {
   rewriteProxyRequestForNamespaces,
   setEnforcedNamespaces,
   splitFirstUnquotedPipe,
+  subscribeEnforcedNamespaces,
 } from '../workspace';
 import { queryKeys } from '@/lib/api/queryKeys';
 
@@ -214,5 +216,63 @@ describe('workspace isolation', () => {
       { workspaceName: 'ws-opkang', namespace: 'ns-opkang', role: 'admin' },
     ]);
     expect(resolveUserWorkspaces(map, 'john', ['john'])).toEqual([]);
+  });
+
+  it('describeActiveNamespaceScope summarizes cluster-wide, scoped, locked, and unassigned states', () => {
+    const unscoped = describeActiveNamespaceScope(null);
+    expect(unscoped.mode).toBe('unscoped');
+    expect(unscoped.isScoped).toBe(false);
+    expect(unscoped.namespaces).toEqual([]);
+    expect(unscoped.label).toBe('Active Scope: Cluster-wide');
+    expect(unscoped.description).toContain('Nginx njs');
+
+    const lockedAdmin = describeActiveNamespaceScope(null, 'team-a');
+    expect(lockedAdmin.mode).toBe('scoped');
+    expect(lockedAdmin.isScoped).toBe(true);
+    expect(lockedAdmin.namespaces).toEqual(['team-a']);
+    expect(lockedAdmin.label).toBe('Active Scope: team-a');
+
+    for (const emptyInput of [[], [NO_WORKSPACE_SENTINEL], ['  ', NO_WORKSPACE_SENTINEL]]) {
+      const noWs = describeActiveNamespaceScope(emptyInput);
+      expect(noWs.mode).toBe('no-workspace');
+      expect(noWs.isScoped).toBe(true);
+      expect(noWs.namespaces).toEqual([]);
+      expect(noWs.label).toBe('Active Scope: No workspace assigned');
+    }
+
+    const single = describeActiveNamespaceScope(['team-a']);
+    expect(single.mode).toBe('scoped');
+    expect(single.isScoped).toBe(true);
+    expect(single.namespaces).toEqual(['team-a']);
+    expect(single.label).toBe('Active Scope: team-a');
+    expect(single.description).toContain('Nginx njs');
+
+    const two = describeActiveNamespaceScope(['team-a', 'team-b']);
+    expect(two.label).toBe('Active Scope: team-a, team-b');
+    expect(two.namespaces).toEqual(['team-a', 'team-b']);
+
+    const many = describeActiveNamespaceScope(['team-a', 'team-b', 'team-c', 'team-a']);
+    expect(many.label).toBe('Active Scope: team-a, team-b +1');
+    expect(many.namespaces).toEqual(['team-a', 'team-b', 'team-c']);
+
+    const narrowed = describeActiveNamespaceScope(['team-a', 'team-b'], 'team-b');
+    expect(narrowed.namespaces).toEqual(['team-b']);
+    expect(narrowed.label).toBe('Active Scope: team-b');
+
+    const ignoredDisallowedLock = describeActiveNamespaceScope(['team-a'], 'other-ns');
+    expect(ignoredDisallowedLock.namespaces).toEqual(['team-a']);
+    expect(ignoredDisallowedLock.label).toBe('Active Scope: team-a');
+
+    let notifications = 0;
+    const unsubscribe = subscribeEnforcedNamespaces(() => {
+      notifications += 1;
+    });
+    setEnforcedNamespaces(['team-x']);
+    expect(notifications).toBe(1);
+    expect(describeActiveNamespaceScope().label).toBe('Active Scope: team-x');
+    unsubscribe();
+    setEnforcedNamespaces(null);
+    expect(notifications).toBe(1);
+    expect(describeActiveNamespaceScope().mode).toBe('unscoped');
   });
 });
