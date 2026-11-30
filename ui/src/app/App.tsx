@@ -32,7 +32,6 @@ import {
 import type { ThemeMode } from '@/theme/persesTheme';
 import { AppHeader } from './layout/Header';
 import { Sidebar } from './layout/Sidebar';
-import { UserPreferencesDialog } from './layout/UserPreferencesDialog';
 import { navKeyFromPath } from './layout/nav';
 import { AppRoutes, EmbedDashboardRoute } from './router/routes';
 
@@ -59,7 +58,6 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
-  const [prefsDialogOpen, setPrefsDialogOpen] = useState<boolean>(false);
   const [branding, setBranding] = useState<SiteBrandingConfig>(() => getLocalSiteBranding());
 
   const { sessionState, authError, currentUsername, handleLogout, handleAuthenticated } = useSession(setBranding);
@@ -284,7 +282,6 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
             selectedWorkspaceNs={selectedWorkspaceNs}
             onSelectWorkspaceNs={setSelectedWorkspaceNs}
             onOpenMobileMenu={() => setMobileMenuOpen(true)}
-            onOpenPreferences={() => setPrefsDialogOpen(true)}
             onToggleTheme={onToggleTheme}
             onLogout={handleLogout}
           />
@@ -333,7 +330,6 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
           )}
         </Box>
       </Box>
-      <UserPreferencesDialog open={prefsDialogOpen} onClose={() => setPrefsDialogOpen(false)} />
     </Box>
   );
 }

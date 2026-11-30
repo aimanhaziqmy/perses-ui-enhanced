@@ -46,6 +46,7 @@ import Magnify from 'mdi-material-ui/Magnify';
 import PencilOutline from 'mdi-material-ui/PencilOutline';
 import Plus from 'mdi-material-ui/Plus';
 import TableColumn from 'mdi-material-ui/TableColumn';
+import Tune from 'mdi-material-ui/Tune';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -100,6 +101,7 @@ import { LogsHistogramChart } from './LogsHistogramChart';
 import { LogsFieldsSidebar } from './components/LogsFieldsSidebar';
 import { LogsPresetDialogs } from './components/LogsPresetDialogs';
 import { QueryHistoryDrawer } from './components/QueryHistoryDrawer';
+import { UserPreferencesDialog } from './components/UserPreferencesDialog';
 import {
   loadTableColumns,
   mergeDiscoveredFields,
@@ -183,6 +185,7 @@ export function LogsExplorerView({
   const [drawerTab, setDrawerTab] = useState<'table' | 'json'>('table');
   const [copiedJson, setCopiedJson] = useState<boolean>(false);
   const [historyOpen, setHistoryOpen] = useState<boolean>(false);
+  const [prefsDialogOpen, setPrefsDialogOpen] = useState<boolean>(false);
   const [historyEntries, setHistoryEntries] = useState<QueryHistoryEntry[]>(() => loadQueryHistory());
   const lastRecordedResultRef = useRef<LogQueryResult | null>(null);
 
@@ -1280,16 +1283,35 @@ export function LogsExplorerView({
               {liveMode ? 'Live (ON)' : 'Live'}
             </Button>
 
-            <Button
-              size="small"
-              variant="outlined"
-              color="inherit"
-              startIcon={<History fontSize="small" />}
-              onClick={() => setHistoryOpen(true)}
-              sx={{ px: 1.5, whiteSpace: 'nowrap' }}
-            >
-              History
-            </Button>
+            <Tooltip title="Query History">
+              <IconButton
+                size="small"
+                aria-label="Query History"
+                onClick={() => setHistoryOpen(true)}
+                sx={{
+                  border: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
+                  borderRadius: 1,
+                  p: 0.65,
+                }}
+              >
+                <History fontSize="small" />
+              </IconButton>
+            </Tooltip>
+
+            <Tooltip title="Logs Explorer Preferences">
+              <IconButton
+                size="small"
+                aria-label="Logs Explorer Preferences"
+                onClick={() => setPrefsDialogOpen(true)}
+                sx={{
+                  border: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
+                  borderRadius: 1,
+                  p: 0.65,
+                }}
+              >
+                <Tune fontSize="small" />
+              </IconButton>
+            </Tooltip>
           </Stack>
 
           {/* Server-Side Level Filter Chips */}
@@ -2099,6 +2121,8 @@ export function LogsExplorerView({
         onOpenInNewTab={handleOpenHistoryInNewTab}
         onClearHistory={handleClearHistory}
       />
+
+      <UserPreferencesDialog open={prefsDialogOpen} onClose={() => setPrefsDialogOpen(false)} />
     </Stack>
   );
 }
