@@ -97,7 +97,7 @@ export function BackendAlertsPanel() {
   if (!activeTarget) {
     return (
       <ViewEmptyState
-        title="No Prometheus / vmalert datasource configured"
+        title="No Prometheus data source configured"
         description="Add a PrometheusDatasource in Integrations -> Data sources to query /api/v1/rules and /api/v1/alerts."
       />
     );
@@ -133,9 +133,9 @@ export function BackendAlertsPanel() {
             </Tooltip>
 
             <FormControl size="small" sx={{ minWidth: 220 }}>
-              <InputLabel>Prometheus / vmalert</InputLabel>
+              <InputLabel>Data Source</InputLabel>
               <Select
-                label="Prometheus / vmalert"
+                label="Data Source"
                 value={activeKey}
                 onChange={(e) => setSelectedKey(e.target.value)}
               >
@@ -161,8 +161,8 @@ export function BackendAlertsPanel() {
           <Box sx={{ p: 2 }}>
             <Alert severity="info">
               Backend alerting endpoints returned:{' '}
-              {rulesError?.message || alertsError?.message}. Ensure Prometheus or vmalert exposes{' '}
-              <code>/api/v1/rules</code> and <code>/api/v1/alerts</code> on this datasource.
+              {rulesError?.message || alertsError?.message}. Ensure the data source exposes{' '}
+              <code>/api/v1/rules</code> and <code>/api/v1/alerts</code>.
             </Alert>
           </Box>
         )}

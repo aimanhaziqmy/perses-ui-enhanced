@@ -401,7 +401,7 @@ export function AlertRulesView({
             sx={{ minHeight: 42, '& .MuiTab-root': { minHeight: 42, py: 0.75, fontSize: 13 } }}
           >
             <Tab value="rules" label={`Alert rules (${rulesConfig.length})`} />
-            <Tab value="backend" label="Backend Rules & Alerts (vmalert)" />
+            <Tab value="backend" label="Backend Rules & Alerts" />
             <Tab value="events" label="Cluster Events (Logs)" />
           </Tabs>
         </Box>
