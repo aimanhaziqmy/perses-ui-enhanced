@@ -20,7 +20,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
-import type { DashboardResource, ProjectResource } from '@perses-dev/client';
+import type { DashboardResource, FolderResource, ProjectResource } from '@perses-dev/client';
 import { getResourceDisplayName } from '@perses-dev/components';
 import Check from 'mdi-material-ui/Check';
 import ContentCopy from 'mdi-material-ui/ContentCopy';
@@ -77,6 +77,23 @@ export interface DashboardDialogsProps {
   onCloseDeleteDash: () => void;
   onDeleteDashboard: () => void;
   selectedDashboardName: string;
+
+  // Folder create/delete & selector
+  projectFolders?: FolderResource[];
+  selectedFolder?: string;
+  onChangeSelectedFolder?: (val: string) => void;
+  createFolderOpen?: boolean;
+  onCloseCreateFolder?: () => void;
+  onCreateFolder?: (e: React.FormEvent) => void;
+  folderError?: string | null;
+  folderName?: string;
+  onChangeFolderName?: (val: string) => void;
+  folderDisplayName?: string;
+  onChangeFolderDisplayName?: (val: string) => void;
+  folderSaving?: boolean;
+  deleteFolderTarget?: { project: string; folder: FolderResource } | null;
+  onCloseDeleteFolder?: () => void;
+  onDeleteFolder?: () => void;
 
   // Share & Embed
   shareTarget: { project: string; dashboard: DashboardResource } | null;
@@ -147,6 +164,21 @@ export function DashboardDialogs({
   onCloseDeleteDash,
   onDeleteDashboard,
   selectedDashboardName,
+  projectFolders = [],
+  selectedFolder = '',
+  onChangeSelectedFolder,
+  createFolderOpen = false,
+  onCloseCreateFolder,
+  onCreateFolder,
+  folderError = null,
+  folderName = '',
+  onChangeFolderName,
+  folderDisplayName = '',
+  onChangeFolderDisplayName,
+  folderSaving = false,
+  deleteFolderTarget = null,
+  onCloseDeleteFolder,
+  onDeleteFolder,
   shareTarget,
   onCloseShare,
   shareScope,
@@ -270,6 +302,27 @@ export function DashboardDialogs({
                   size="small"
                 />
               </Stack>
+
+              {onChangeSelectedFolder && (
+                <FormControl size="small" fullWidth>
+                  <InputLabel id="dash-folder-label">Folder (optional)</InputLabel>
+                  <Select
+                    labelId="dash-folder-label"
+                    label="Folder (optional)"
+                    value={selectedFolder}
+                    onChange={(e) => onChangeSelectedFolder(e.target.value)}
+                  >
+                    <MenuItem value="">
+                      <em>None (Project root)</em>
+                    </MenuItem>
+                    {projectFolders.map((f) => (
+                      <MenuItem key={f.metadata.name} value={f.metadata.name}>
+                        {f.spec?.display?.name || f.metadata.name} ({f.metadata.name})
+                      </MenuItem>
+                    ))}
+                  </Select>
+                </FormControl>
+              )}
 
               {createMode === 'clone' && (
                 <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
@@ -405,6 +458,70 @@ export function DashboardDialogs({
           </Button>
         </DialogActions>
       </Dialog>
+
+      {/* Create Folder Dialog */}
+      {onCloseCreateFolder && onCreateFolder && (
+        <Dialog open={createFolderOpen} onClose={onCloseCreateFolder} maxWidth="xs" fullWidth>
+          <Box component="form" onSubmit={onCreateFolder}>
+            <DialogTitle>New Folder in &ldquo;{selectedProject}&rdquo;</DialogTitle>
+            <DialogContent dividers>
+              <Stack spacing={2}>
+                {folderError && <Alert severity="error">{folderError}</Alert>}
+                <TextField
+                  label="Folder ID (metadata.name)"
+                  placeholder="e.g. sre-overview"
+                  value={folderName}
+                  onChange={(e) => onChangeFolderName?.(e.target.value)}
+                  required
+                  fullWidth
+                  size="small"
+                />
+                <TextField
+                  label="Display Name (optional)"
+                  placeholder="e.g. SRE Overview"
+                  value={folderDisplayName}
+                  onChange={(e) => onChangeFolderDisplayName?.(e.target.value)}
+                  fullWidth
+                  size="small"
+                />
+              </Stack>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseCreateFolder} disabled={folderSaving}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="contained" disabled={folderSaving}>
+                {folderSaving ? 'Creating...' : 'Create Folder'}
+              </Button>
+            </DialogActions>
+          </Box>
+        </Dialog>
+      )}
+
+      {/* Delete Folder Confirmation */}
+      {onCloseDeleteFolder && onDeleteFolder && (
+        <Dialog open={Boolean(deleteFolderTarget)} onClose={onCloseDeleteFolder} maxWidth="xs" fullWidth>
+          <DialogTitle>Delete Folder</DialogTitle>
+          <DialogContent dividers>
+            <Typography variant="body2">
+              Are you sure you want to delete folder{' '}
+              <strong>
+                {deleteFolderTarget?.folder.spec?.display?.name || deleteFolderTarget?.folder.metadata.name}
+              </strong>{' '}
+              from project <strong>{deleteFolderTarget?.project}</strong>? Dashboards inside will remain at the project
+              root.
+            </Typography>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={onCloseDeleteFolder} disabled={folderSaving}>
+              Cancel
+            </Button>
+            <Button color="error" variant="contained" onClick={onDeleteFolder} disabled={folderSaving}>
+              {folderSaving ? 'Deleting...' : 'Delete'}
+            </Button>
+          </DialogActions>
+        </Dialog>
+      )}
 
       {/* Share & Embed Modal */}
       <Dialog open={Boolean(shareTarget)} onClose={onCloseShare} maxWidth="sm" fullWidth>

@@ -19,6 +19,23 @@ export const queryKeys = {
       ? (['perses', 'all-project-datasources', projectNamesKey] as const)
       : (['perses', 'all-project-datasources'] as const),
   allDatasourceTargets: ['perses', 'all-datasource-targets'] as const,
+  globalSecrets: ['perses', 'globalsecrets'] as const,
+  projectSecrets: (project: string) => ['perses', 'secrets', project] as const,
+  allProjectSecrets: (projectNamesKey?: string) =>
+    projectNamesKey !== undefined
+      ? (['perses', 'all-project-secrets', projectNamesKey] as const)
+      : (['perses', 'all-project-secrets'] as const),
+  globalVariables: ['perses', 'globalvariables'] as const,
+  projectVariables: (project: string) => ['perses', 'variables', project] as const,
+  allProjectVariables: (projectNamesKey?: string) =>
+    projectNamesKey !== undefined
+      ? (['perses', 'all-project-variables', projectNamesKey] as const)
+      : (['perses', 'all-project-variables'] as const),
+  projectFolders: (project: string) => ['perses', 'folders', project] as const,
+  allFolders: (projectNamesKey?: string) =>
+    projectNamesKey !== undefined
+      ? (['perses', 'all-folders', projectNamesKey] as const)
+      : (['perses', 'all-folders'] as const),
   users: ['perses', 'users'] as const,
   globalRoles: ['perses', 'globalroles'] as const,
   globalRoleBindings: ['perses', 'globalrolebindings'] as const,

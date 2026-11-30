@@ -21,7 +21,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
-import type { DashboardResource, ProjectResource } from '@perses-dev/client';
+import type { DashboardResource, FolderResource, ProjectResource } from '@perses-dev/client';
 import { ErrorAlert, ErrorBoundary, getResourceDisplayName } from '@perses-dev/components';
 import { ViewDashboard } from '@perses-dev/dashboards';
 import ArrowLeft from 'mdi-material-ui/ArrowLeft';
@@ -31,6 +31,8 @@ import ContentCopy from 'mdi-material-ui/ContentCopy';
 import DeleteOutline from 'mdi-material-ui/DeleteOutline';
 import DownloadOutline from 'mdi-material-ui/DownloadOutline';
 import EyeOutline from 'mdi-material-ui/EyeOutline';
+import FolderOpenOutline from 'mdi-material-ui/FolderOpenOutline';
+import FolderOutline from 'mdi-material-ui/FolderOutline';
 import FolderPlusOutline from 'mdi-material-ui/FolderPlusOutline';
 import Fullscreen from 'mdi-material-ui/Fullscreen';
 import FullscreenExit from 'mdi-material-ui/FullscreenExit';
@@ -46,6 +48,16 @@ import { useLocation } from 'react-router-dom';
 import { DashboardDialogs } from './DashboardDialogs';
 
 import { usePersesDatasourceApi } from '@/lib/api/datasources';
+import {
+  addDashboardToFolderItems,
+  collectFolderDashboardNames,
+  createFolder,
+  deleteFolder,
+  fetchFolders,
+  groupProjectDashboardsByFolder,
+  removeDashboardFromFolderItems,
+  updateFolder,
+} from '@/lib/api/folders';
 import { ForbiddenError } from '@/lib/api/http';
 import { createProject, deleteProject, fetchProjects } from '@/lib/api/projects';
 import {
@@ -77,6 +89,7 @@ export function DashboardsView({
   canCreateProject = true,
   canDeleteProject = () => true,
   canManageDashboards = () => true,
+  canManageFolders = () => true,
   isSiteAdmin = false,
   currentUsername = '',
   availableNamespaces = [],
@@ -89,6 +102,7 @@ export function DashboardsView({
   canCreateProject?: boolean;
   canDeleteProject?: (project?: string) => boolean;
   canManageDashboards?: (project?: string) => boolean;
+  canManageFolders?: (project?: string) => boolean;
   isSiteAdmin?: boolean;
   currentUsername?: string;
   availableNamespaces?: string[];
@@ -167,6 +181,16 @@ export function DashboardsView({
   const [dashSaving, setDashSaving] = useState(false);
   const [deleteDashOpen, setDeleteDashOpen] = useState(false);
 
+  // Folder state & dialogs
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [selectedFolder, setSelectedFolder] = useState<string>('');
+  const [createFolderOpen, setCreateFolderOpen] = useState(false);
+  const [folderName, setFolderName] = useState('');
+  const [folderDisplayName, setFolderDisplayName] = useState('');
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [folderSaving, setFolderSaving] = useState(false);
+  const [deleteFolderTarget, setDeleteFolderTarget] = useState<{ project: string; folder: FolderResource } | null>(null);
+
   const detectedImportFormat = useMemo<'empty' | 'grafana' | 'perses' | 'invalid'>(() => {
     const trimmed = importJsonText.trim();
     if (!trimmed) return 'empty';
@@ -223,6 +247,28 @@ export function DashboardsView({
             return [p.metadata.name, items] as const;
           } catch {
             return [p.metadata.name, [] as DashboardResource[]] as const;
+          }
+        }),
+      );
+      return Object.fromEntries(entries);
+    },
+    enabled: Boolean(projects && projects.length > 0) && !isEmbed,
+  });
+
+  const {
+    data: allFoldersByProject = {},
+    refetch: refetchAllFolders,
+  } = useQuery<Record<string, FolderResource[]>, Error>({
+    queryKey: queryKeys.allFolders(projectNamesKey),
+    queryFn: async () => {
+      const list = projects ?? [];
+      const entries = await Promise.all(
+        list.map(async (p) => {
+          try {
+            const items = await fetchFolders(p.metadata.name);
+            return [p.metadata.name, items] as const;
+          } catch {
+            return [p.metadata.name, [] as FolderResource[]] as const;
           }
         }),
       );
@@ -459,6 +505,7 @@ export function DashboardsView({
     setCreateMode('blank');
     setDashName('');
     setDashDisplayName('');
+    setSelectedFolder('');
     setCloneSourceProject(selectedProject);
     setCloneSourceDashboard(selectedDashboardName);
     setImportJsonText('');
@@ -476,16 +523,113 @@ export function DashboardsView({
     projectName: string,
     mode: 'blank' | 'clone' | 'import' = 'blank',
     sourceDashName = '',
+    folder = '',
   ) => {
     setSelectedProject(projectName);
     setDashError(null);
     setCreateMode(mode);
     setDashName(mode === 'clone' && sourceDashName ? `${sourceDashName}-copy` : '');
     setDashDisplayName('');
+    setSelectedFolder(folder);
     setCloneSourceProject(projectName);
     setCloneSourceDashboard(sourceDashName);
     setImportJsonText('');
     setCreateDashOpen(true);
+  };
+
+  const openCreateFolderInProject = (projectName: string) => {
+    setSelectedProject(projectName);
+    setFolderName('');
+    setFolderDisplayName('');
+    setFolderError(null);
+    setCreateFolderOpen(true);
+  };
+
+  const handleCreateFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProject) return;
+    const slug = folderName.trim();
+    if (!slug) {
+      setFolderError('Folder ID is required.');
+      return;
+    }
+    if (!/^[a-zA-Z0-9._-]+$/.test(slug)) {
+      setFolderError('Folder ID can only contain letters, numbers, ".", "_", and "-".');
+      return;
+    }
+    setFolderSaving(true);
+    setFolderError(null);
+    setFeedback(null);
+    try {
+      const created = await createFolder(selectedProject, {
+        kind: 'Folder',
+        metadata: { name: slug, project: selectedProject },
+        spec: {
+          display: { name: folderDisplayName.trim() || slug },
+          items: [],
+        },
+      });
+      await queryClient.invalidateQueries({ queryKey: ['perses', 'all-folders'] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.projectFolders(selectedProject) });
+      setExpandedProjects((prev) => ({ ...prev, [selectedProject]: true }));
+      setExpandedFolders((prev) => ({ ...prev, [`${selectedProject}/${created.metadata.name}`]: true }));
+      setCreateFolderOpen(false);
+      setFeedback({
+        kind: 'success',
+        text: `Created folder "${created.spec?.display?.name || created.metadata.name}" in "${selectedProject}".`,
+      });
+    } catch (err) {
+      setFolderError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFolderSaving(false);
+    }
+  };
+
+  const handleDeleteFolder = async () => {
+    if (!deleteFolderTarget) return;
+    setFolderSaving(true);
+    setFeedback(null);
+    try {
+      const { project, folder } = deleteFolderTarget;
+      await deleteFolder(project, folder.metadata.name);
+      await queryClient.invalidateQueries({ queryKey: ['perses', 'all-folders'] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.projectFolders(project) });
+      setDeleteFolderTarget(null);
+      setFeedback({
+        kind: 'success',
+        text: `Deleted folder "${folder.spec?.display?.name || folder.metadata.name}".`,
+      });
+    } catch (err) {
+      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+      setDeleteFolderTarget(null);
+    } finally {
+      setFolderSaving(false);
+    }
+  };
+
+  const attachDashboardToSelectedFolder = async (
+    project: string,
+    dashboardName: string,
+  ): Promise<string | null> => {
+    if (!selectedFolder) return null;
+    const folders = allFoldersByProject[project] ?? [];
+    const targetFolder = folders.find((f) => f.metadata.name === selectedFolder);
+    if (!targetFolder) return null;
+    try {
+      const nextItems = addDashboardToFolderItems(targetFolder.spec?.items, dashboardName);
+      await updateFolder(project, {
+        ...targetFolder,
+        spec: {
+          ...targetFolder.spec,
+          items: nextItems,
+        },
+      });
+      await queryClient.invalidateQueries({ queryKey: ['perses', 'all-folders'] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.projectFolders(project) });
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
   };
 
   const handleExportDashboardJson = (dash: DashboardResource) => {
@@ -689,6 +833,7 @@ export function DashboardsView({
       setDashSaving(true);
       try {
         const created = await createDashboard(selectedProject, payload);
+        const folderAttachError = await attachDashboardToSelectedFolder(selectedProject, created.metadata.name);
         await queryClient.invalidateQueries({ queryKey: ['perses', 'dashboards', selectedProject] });
         await queryClient.invalidateQueries({ queryKey: ['perses', 'all-dashboards'] });
         setSelectedDashboardName(created.metadata.name);
@@ -701,10 +846,15 @@ export function DashboardsView({
                 kind: 'warning',
                 text: `Imported dashboard "${getResourceDisplayName(created)}", but ${unsupportedCount} query slot(s) need manual update in Edit mode.`,
               }
-            : {
-                kind: 'success',
-                text: `Created dashboard "${getResourceDisplayName(created)}" in project "${selectedProject}".`,
-              },
+            : folderAttachError
+              ? {
+                  kind: 'warning',
+                  text: `Created dashboard "${getResourceDisplayName(created)}", but could not attach to folder "${selectedFolder}": ${folderAttachError}`,
+                }
+              : {
+                  kind: 'success',
+                  text: `Created dashboard "${getResourceDisplayName(created)}" in project "${selectedProject}".`,
+                },
         );
       } catch (err) {
         setDashError(err instanceof Error ? err.message : String(err));
@@ -717,16 +867,24 @@ export function DashboardsView({
     setDashSaving(true);
     try {
       const created = await createDashboard(selectedProject, payload);
+      const folderAttachError = await attachDashboardToSelectedFolder(selectedProject, created.metadata.name);
       await queryClient.invalidateQueries({ queryKey: ['perses', 'dashboards', selectedProject] });
       await queryClient.invalidateQueries({ queryKey: ['perses', 'all-dashboards'] });
       setSelectedDashboardName(created.metadata.name);
       setStartInEditMode(createMode === 'blank');
       setViewMode('detail');
       setCreateDashOpen(false);
-      setFeedback({
-        kind: 'success',
-        text: `Created dashboard "${getResourceDisplayName(created)}" in project "${selectedProject}".`,
-      });
+      setFeedback(
+        folderAttachError
+          ? {
+              kind: 'warning',
+              text: `Created dashboard "${getResourceDisplayName(created)}", but could not attach to folder "${selectedFolder}": ${folderAttachError}`,
+            }
+          : {
+              kind: 'success',
+              text: `Created dashboard "${getResourceDisplayName(created)}" in project "${selectedProject}".`,
+            },
+      );
     } catch (err) {
       setDashError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -741,6 +899,24 @@ export function DashboardsView({
     try {
       const deleted = selectedDashboardName;
       await deleteDashboard(selectedProject, deleted);
+      const affectedFolders = (allFoldersByProject[selectedProject] ?? []).filter((f) =>
+        collectFolderDashboardNames(f.spec?.items).includes(deleted),
+      );
+      if (affectedFolders.length > 0) {
+        await Promise.allSettled(
+          affectedFolders.map((f) =>
+            updateFolder(selectedProject, {
+              ...f,
+              spec: {
+                ...f.spec,
+                items: removeDashboardFromFolderItems(f.spec?.items, deleted),
+              },
+            }),
+          ),
+        );
+        await queryClient.invalidateQueries({ queryKey: ['perses', 'all-folders'] });
+        await queryClient.invalidateQueries({ queryKey: queryKeys.projectFolders(selectedProject) });
+      }
       await queryClient.invalidateQueries({ queryKey: ['perses', 'dashboards', selectedProject] });
       await queryClient.invalidateQueries({ queryKey: ['perses', 'all-dashboards'] });
       setSelectedDashboardName('');
@@ -856,6 +1032,7 @@ export function DashboardsView({
                   onClick={() => {
                     void queryClient.invalidateQueries({ queryKey: ['perses', 'projects'] });
                     void refetchAllDashboards();
+                    void refetchAllFolders();
                   }}
                   sx={{ border: `1px solid ${muiTheme.palette.surface.borderSubtle}`, borderRadius: 1 }}
                 >
@@ -994,6 +1171,13 @@ export function DashboardsView({
                           </TableCell>
                           <TableCell align="right" sx={{ whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                             <Stack direction="row" spacing={0.5} justifyContent="flex-end">
+                              {canManageFolders(pName) && (
+                                <Tooltip title={`New folder in "${pName}"`}>
+                                  <IconButton size="small" onClick={() => openCreateFolderInProject(pName)}>
+                                    <FolderPlusOutline fontSize="small" />
+                                  </IconButton>
+                                </Tooltip>
+                              )}
                               {canManageDashboards(pName) && (
                                 <Tooltip title={`New dashboard in "${pName}"`}>
                                   <IconButton size="small" color="primary" onClick={() => openCreateInProject(pName)}>
@@ -1019,114 +1203,226 @@ export function DashboardsView({
                           </TableCell>
                         </TableRow>
 
-                        {isExpanded &&
-                          (projDashboards.length === 0 ? (
-                            <TableRow>
-                              <TableCell />
-                              <TableCell colSpan={4}>
-                                <Typography variant="caption" color="text.secondary" sx={{ pl: 2 }}>
-                                  No dashboards in this project yet. Click + on the right to create or import one.
-                                </Typography>
-                              </TableCell>
-                            </TableRow>
-                          ) : (
-                            projDashboards.map((dash) => {
-                              const dName = dash.metadata.name;
-                              const panelCount = Object.keys(dash.spec?.panels ?? {}).length;
-                              const dsCount = Object.keys(dash.spec?.datasources ?? {}).length;
-                              return (
-                                <TableRow key={`${pName}/${dName}`} hover>
-                                  <TableCell />
-                                  <TableCell sx={{ pl: 4 }}>
-                                    <Typography
-                                      variant="body2"
-                                      fontWeight={600}
-                                      color="primary.main"
-                                      sx={{ cursor: 'pointer', '&:hover': { textDecoration: 'underline' } }}
-                                      onClick={() => openDashboardDetail(pName, dName, false)}
-                                    >
-                                      {getResourceDisplayName(dash)}
-                                    </Typography>
-                                    <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
-                                      {dName}
-                                      {dash.spec?.display?.description ? ` · ${dash.spec.display.description}` : ''}
-                                    </Typography>
-                                  </TableCell>
-                                  <TableCell>
-                                    <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                        {isExpanded && (() => {
+                          const projFolders = allFoldersByProject[pName] ?? [];
+                          const { folderGroups, unfoldered } = groupProjectDashboardsByFolder(projDashboards, projFolders);
+                          const renderDashboardRow = (dash: DashboardResource, indentPl: number) => {
+                            const dName = dash.metadata.name;
+                            const panelCount = Object.keys(dash.spec?.panels ?? {}).length;
+                            const dsCount = Object.keys(dash.spec?.datasources ?? {}).length;
+                            return (
+                              <TableRow key={`${pName}/${dName}`} hover>
+                                <TableCell />
+                                <TableCell sx={{ pl: indentPl }}>
+                                  <Typography
+                                    variant="body2"
+                                    fontWeight={600}
+                                    color="primary.main"
+                                    sx={{ cursor: 'pointer', '&:hover': { textDecoration: 'underline' } }}
+                                    onClick={() => openDashboardDetail(pName, dName, false)}
+                                  >
+                                    {getResourceDisplayName(dash)}
+                                  </Typography>
+                                  <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
+                                    {dName}
+                                    {dash.spec?.display?.description ? ` · ${dash.spec.display.description}` : ''}
+                                  </Typography>
+                                </TableCell>
+                                <TableCell>
+                                  <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                                    <Chip
+                                      size="small"
+                                      variant="outlined"
+                                      label={`${panelCount} panel${panelCount === 1 ? '' : 's'}`}
+                                      sx={{ height: 20, fontSize: 11 }}
+                                    />
+                                    {dsCount > 0 && (
                                       <Chip
                                         size="small"
                                         variant="outlined"
-                                        label={`${panelCount} panel${panelCount === 1 ? '' : 's'}`}
+                                        label={`${dsCount} ds`}
                                         sx={{ height: 20, fontSize: 11 }}
                                       />
-                                      {dsCount > 0 && (
+                                    )}
+                                  </Stack>
+                                </TableCell>
+                                <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                                  <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
+                                    {formatShortDate(dash.metadata.updatedAt ?? dash.metadata.createdAt)}
+                                  </Typography>
+                                </TableCell>
+                                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                                  <Stack direction="row" spacing={0.25} justifyContent="flex-end">
+                                    <Tooltip title="View dashboard">
+                                      <IconButton size="small" onClick={() => openDashboardDetail(pName, dName, false)}>
+                                        <EyeOutline fontSize="small" />
+                                      </IconButton>
+                                    </Tooltip>
+                                    {canManageDashboards(pName) && (
+                                      <>
+                                        <Tooltip title="Edit dashboard">
+                                          <IconButton size="small" color="primary" onClick={() => openDashboardDetail(pName, dName, true)}>
+                                            <PencilOutline fontSize="small" />
+                                          </IconButton>
+                                        </Tooltip>
+                                        <Tooltip title="Clone dashboard">
+                                          <IconButton size="small" onClick={() => openCreateInProject(pName, 'clone', dName)}>
+                                            <ContentCopy fontSize="small" />
+                                          </IconButton>
+                                        </Tooltip>
+                                      </>
+                                    )}
+                                    <Tooltip title="Share / Embed iframe">
+                                      <IconButton size="small" onClick={() => openShareModal(pName, dash)}>
+                                        <ShareVariantOutline fontSize="small" />
+                                      </IconButton>
+                                    </Tooltip>
+                                    <Tooltip title="Export JSON">
+                                      <IconButton size="small" onClick={() => handleExportDashboardJson(dash)}>
+                                        <DownloadOutline fontSize="small" />
+                                      </IconButton>
+                                    </Tooltip>
+                                    {canManageDashboards(pName) && (
+                                      <Tooltip title="Delete dashboard">
+                                        <IconButton
+                                          size="small"
+                                          color="error"
+                                          onClick={() => {
+                                            setSelectedProject(pName);
+                                            setSelectedDashboardName(dName);
+                                            setDeleteDashOpen(true);
+                                          }}
+                                        >
+                                          <DeleteOutline fontSize="small" />
+                                        </IconButton>
+                                      </Tooltip>
+                                    )}
+                                  </Stack>
+                                </TableCell>
+                              </TableRow>
+                            );
+                          };
+
+                          if (projDashboards.length === 0 && folderGroups.length === 0) {
+                            return (
+                              <TableRow>
+                                <TableCell />
+                                <TableCell colSpan={4}>
+                                  <Typography variant="caption" color="text.secondary" sx={{ pl: 2 }}>
+                                    No dashboards in this project yet. Click + on the right to create or import one.
+                                  </Typography>
+                                </TableCell>
+                              </TableRow>
+                            );
+                          }
+
+                          return (
+                            <>
+                              {folderGroups.map(({ folder, dashboards: folderDashes }) => {
+                                const fName = folder.metadata.name;
+                                const fKey = `${pName}/${fName}`;
+                                const fExpanded = Boolean(expandedFolders[fKey] ?? true);
+                                return (
+                                  <React.Fragment key={`folder:${fKey}`}>
+                                    <TableRow
+                                      hover
+                                      onClick={() =>
+                                        setExpandedFolders((prev) => ({ ...prev, [fKey]: !fExpanded }))
+                                      }
+                                      sx={{ cursor: 'pointer' }}
+                                    >
+                                      <TableCell />
+                                      <TableCell sx={{ pl: 3 }}>
+                                        <Stack direction="row" spacing={1} alignItems="center">
+                                          <IconButton
+                                            size="small"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setExpandedFolders((prev) => ({ ...prev, [fKey]: !fExpanded }));
+                                            }}
+                                          >
+                                            {fExpanded ? (
+                                              <ChevronDown fontSize="small" />
+                                            ) : (
+                                              <ChevronRight fontSize="small" />
+                                            )}
+                                          </IconButton>
+                                          {fExpanded ? (
+                                            <FolderOpenOutline fontSize="small" color="action" />
+                                          ) : (
+                                            <FolderOutline fontSize="small" color="action" />
+                                          )}
+                                          <Typography variant="body2" fontWeight={600}>
+                                            {folder.spec?.display?.name || fName}
+                                          </Typography>
+                                          <Chip
+                                            size="small"
+                                            label={fName}
+                                            variant="outlined"
+                                            sx={{ height: 18, fontSize: 10.5, fontFamily: 'monospace' }}
+                                          />
+                                        </Stack>
+                                      </TableCell>
+                                      <TableCell>
                                         <Chip
                                           size="small"
                                           variant="outlined"
-                                          label={`${dsCount} ds`}
+                                          label={`${folderDashes.length} dashboard${folderDashes.length === 1 ? '' : 's'}`}
                                           sx={{ height: 20, fontSize: 11 }}
                                         />
-                                      )}
-                                    </Stack>
-                                  </TableCell>
-                                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                                    <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
-                                      {formatShortDate(dash.metadata.updatedAt ?? dash.metadata.createdAt)}
-                                    </Typography>
-                                  </TableCell>
-                                  <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                                    <Stack direction="row" spacing={0.25} justifyContent="flex-end">
-                                      <Tooltip title="View dashboard">
-                                        <IconButton size="small" onClick={() => openDashboardDetail(pName, dName, false)}>
-                                          <EyeOutline fontSize="small" />
-                                        </IconButton>
-                                      </Tooltip>
-                                      {canManageDashboards(pName) && (
-                                        <>
-                                          <Tooltip title="Edit dashboard">
-                                            <IconButton size="small" color="primary" onClick={() => openDashboardDetail(pName, dName, true)}>
-                                              <PencilOutline fontSize="small" />
-                                            </IconButton>
-                                          </Tooltip>
-                                          <Tooltip title="Clone dashboard">
-                                            <IconButton size="small" onClick={() => openCreateInProject(pName, 'clone', dName)}>
-                                              <ContentCopy fontSize="small" />
-                                            </IconButton>
-                                          </Tooltip>
-                                        </>
-                                      )}
-                                      <Tooltip title="Share / Embed iframe">
-                                        <IconButton size="small" onClick={() => openShareModal(pName, dash)}>
-                                          <ShareVariantOutline fontSize="small" />
-                                        </IconButton>
-                                      </Tooltip>
-                                      <Tooltip title="Export JSON">
-                                        <IconButton size="small" onClick={() => handleExportDashboardJson(dash)}>
-                                          <DownloadOutline fontSize="small" />
-                                        </IconButton>
-                                      </Tooltip>
-                                      {canManageDashboards(pName) && (
-                                        <Tooltip title="Delete dashboard">
-                                          <IconButton
-                                            size="small"
-                                            color="error"
-                                            onClick={() => {
-                                              setSelectedProject(pName);
-                                              setSelectedDashboardName(dName);
-                                              setDeleteDashOpen(true);
-                                            }}
-                                          >
-                                            <DeleteOutline fontSize="small" />
-                                          </IconButton>
-                                        </Tooltip>
-                                      )}
-                                    </Stack>
-                                  </TableCell>
-                                </TableRow>
-                              );
-                            })
-                          ))}
+                                      </TableCell>
+                                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                                        <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
+                                          {formatShortDate(folder.metadata.updatedAt ?? folder.metadata.createdAt)}
+                                        </Typography>
+                                      </TableCell>
+                                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
+                                        <Stack direction="row" spacing={0.25} justifyContent="flex-end">
+                                          {canManageDashboards(pName) && (
+                                            <Tooltip title={`New dashboard in folder "${fName}"`}>
+                                              <IconButton
+                                                size="small"
+                                                color="primary"
+                                                onClick={() => openCreateInProject(pName, 'blank', '', fName)}
+                                              >
+                                                <Plus fontSize="small" />
+                                              </IconButton>
+                                            </Tooltip>
+                                          )}
+                                          {canManageFolders(pName) && (
+                                            <Tooltip title={`Delete folder "${fName}"`}>
+                                              <IconButton
+                                                size="small"
+                                                color="error"
+                                                onClick={() => setDeleteFolderTarget({ project: pName, folder })}
+                                              >
+                                                <DeleteOutline fontSize="small" />
+                                              </IconButton>
+                                            </Tooltip>
+                                          )}
+                                        </Stack>
+                                      </TableCell>
+                                    </TableRow>
+                                    {fExpanded &&
+                                      (folderDashes.length === 0 ? (
+                                        <TableRow>
+                                          <TableCell />
+                                          <TableCell colSpan={4}>
+                                            <Typography variant="caption" color="text.secondary" sx={{ pl: 6 }}>
+                                              Empty folder.
+                                            </Typography>
+                                          </TableCell>
+                                        </TableRow>
+                                      ) : (
+                                        folderDashes.map((dash) => renderDashboardRow(dash, 7))
+                                      ))}
+                                  </React.Fragment>
+                                );
+                              })}
+                              {unfoldered.map((dash) => renderDashboardRow(dash, 4))}
+                            </>
+                          );
+                        })()}
                       </React.Fragment>
                     );
                   })
@@ -1353,6 +1649,21 @@ export function DashboardsView({
         onCloseDeleteDash={() => setDeleteDashOpen(false)}
         onDeleteDashboard={handleDeleteDashboard}
         selectedDashboardName={selectedDashboardName}
+        projectFolders={allFoldersByProject[selectedProject] ?? []}
+        selectedFolder={selectedFolder}
+        onChangeSelectedFolder={canManageFolders(selectedProject) ? setSelectedFolder : undefined}
+        createFolderOpen={createFolderOpen}
+        onCloseCreateFolder={() => setCreateFolderOpen(false)}
+        onCreateFolder={handleCreateFolder}
+        folderError={folderError}
+        folderName={folderName}
+        onChangeFolderName={setFolderName}
+        folderDisplayName={folderDisplayName}
+        onChangeFolderDisplayName={setFolderDisplayName}
+        folderSaving={folderSaving}
+        deleteFolderTarget={deleteFolderTarget}
+        onCloseDeleteFolder={() => setDeleteFolderTarget(null)}
+        onDeleteFolder={handleDeleteFolder}
         shareTarget={shareTarget}
         onCloseShare={() => setShareTarget(null)}
         shareScope={shareScope}

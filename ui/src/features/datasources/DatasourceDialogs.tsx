@@ -41,8 +41,16 @@ export interface DatasourceFormState {
   isDefault: boolean;
 }
 
+export interface AvailableSecretOption {
+  scope: 'global' | 'project';
+  project?: string;
+  name: string;
+}
+
 export interface DatasourceDialogsProps {
   projects: ProjectResource[];
+  availableSecrets?: AvailableSecretOption[];
+  canManageGlobal?: boolean;
   formOpen: boolean;
   form: DatasourceFormState;
   formError: string | null;
@@ -60,6 +68,8 @@ export interface DatasourceDialogsProps {
 
 export function DatasourceDialogs({
   projects,
+  availableSecrets = [],
+  canManageGlobal = true,
   formOpen,
   form,
   formError,
@@ -91,15 +101,29 @@ export function DatasourceDialogs({
                     labelId="ds-scope-label"
                     label="Scope"
                     value={form.scope}
-                    onChange={(e) =>
-                      onChangeForm((prev) => ({
-                        ...prev,
-                        scope: e.target.value as 'global' | 'project',
-                        project: prev.project || projects[0]?.metadata.name || '',
-                      }))
-                    }
+                    onChange={(e) => {
+                      const nextScope = e.target.value as 'global' | 'project';
+                      onChangeForm((prev) => {
+                        const nextProject = prev.project || projects[0]?.metadata.name || '';
+                        const secretStillValid =
+                          !prev.secretName ||
+                          availableSecrets.some(
+                            (s) =>
+                              s.name === prev.secretName &&
+                              (s.scope === 'global' || (nextScope === 'project' && s.project === nextProject)),
+                          );
+                        return {
+                          ...prev,
+                          scope: nextScope,
+                          project: nextProject,
+                          secretName: secretStillValid ? prev.secretName : '',
+                        };
+                      });
+                    }}
                   >
-                    <MenuItem value="global">Global Datasource (All projects)</MenuItem>
+                    <MenuItem value="global" disabled={!canManageGlobal}>
+                      Global Datasource (All projects){!canManageGlobal ? ' — No permission' : ''}
+                    </MenuItem>
                     <MenuItem value="project" disabled={projects.length === 0}>
                       Project Datasource {projects.length === 0 ? '(Create a project first)' : ''}
                     </MenuItem>
@@ -113,7 +137,23 @@ export function DatasourceDialogs({
                       labelId="ds-project-label"
                       label="Project"
                       value={form.project}
-                      onChange={(e) => onChangeForm((prev) => ({ ...prev, project: e.target.value }))}
+                      onChange={(e) => {
+                        const nextProject = e.target.value;
+                        onChangeForm((prev) => {
+                          const secretStillValid =
+                            !prev.secretName ||
+                            availableSecrets.some(
+                              (s) =>
+                                s.name === prev.secretName &&
+                                (s.scope === 'global' || s.project === nextProject),
+                            );
+                          return {
+                            ...prev,
+                            project: nextProject,
+                            secretName: secretStillValid ? prev.secretName : '',
+                          };
+                        });
+                      }}
                     >
                       {projects.map((p) => (
                         <MenuItem key={p.metadata.name} value={p.metadata.name}>
@@ -214,16 +254,42 @@ export function DatasourceDialogs({
                   fullWidth
                   size="small"
                 />
-                {form.accessMode === 'proxy' && (
-                  <TextField
-                    label="Perses Secret Name (optional)"
-                    placeholder="Optional auth Secret"
-                    value={form.secretName}
-                    onChange={(e) => onChangeForm((prev) => ({ ...prev, secretName: e.target.value }))}
-                    fullWidth
-                    size="small"
-                  />
-                )}
+                {form.accessMode === 'proxy' && (() => {
+                  const matchingSecrets = availableSecrets.filter(
+                    (s) => s.scope === 'global' || (form.scope === 'project' && s.project === form.project),
+                  );
+                  const hasCurrent =
+                    Boolean(form.secretName) &&
+                    matchingSecrets.some((s) => s.name === form.secretName);
+                  return (
+                    <FormControl size="small" fullWidth>
+                      <InputLabel id="ds-secret-label">Perses Secret (optional)</InputLabel>
+                      <Select
+                        labelId="ds-secret-label"
+                        label="Perses Secret (optional)"
+                        value={form.secretName}
+                        onChange={(e) => onChangeForm((prev) => ({ ...prev, secretName: e.target.value }))}
+                      >
+                        <MenuItem value="">
+                          <em>None</em>
+                        </MenuItem>
+                        {!hasCurrent && form.secretName && (
+                          <MenuItem value={form.secretName}>
+                            {form.secretName} (custom)
+                          </MenuItem>
+                        )}
+                        {matchingSecrets.map((s) => (
+                          <MenuItem
+                            key={`${s.scope}:${s.project ?? ''}:${s.name}`}
+                            value={s.name}
+                          >
+                            {s.name} ({s.scope === 'global' ? 'GlobalSecret' : `Project: ${s.project}`})
+                          </MenuItem>
+                        ))}
+                      </Select>
+                    </FormControl>
+                  );
+                })()}
               </Stack>
 
               <FormControlLabel

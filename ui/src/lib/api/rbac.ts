@@ -290,7 +290,13 @@ export interface UiCapabilities {
   canCreateProject: boolean;
   canDeleteProject: (project?: string) => boolean;
   canManageDashboards: (project?: string) => boolean;
+  canManageFolders: (project?: string) => boolean;
   canManageDatasources: (project?: string) => boolean;
+  canManageGlobalDatasources: boolean;
+  canManageSecrets: (project?: string) => boolean;
+  canManageGlobalSecrets: boolean;
+  canManageVariables: (project?: string) => boolean;
+  canManageGlobalVariables: boolean;
   canManageAlertRules: boolean;
 }
 
@@ -305,7 +311,13 @@ export function getUiCapabilities(
       canCreateProject: true,
       canDeleteProject: () => true,
       canManageDashboards: () => true,
+      canManageFolders: () => true,
       canManageDatasources: () => true,
+      canManageGlobalDatasources: true,
+      canManageSecrets: () => true,
+      canManageGlobalSecrets: true,
+      canManageVariables: () => true,
+      canManageGlobalVariables: true,
       canManageAlertRules: true,
     };
   }
@@ -323,10 +335,25 @@ export function getUiCapabilities(
       project
         ? hasPersesPermission(perms, ['create', 'update', 'delete'], ['Dashboard'], project)
         : anyProjectWrite(['Dashboard']),
+    canManageFolders: (project?: string) =>
+      project
+        ? hasPersesPermission(perms, ['create', 'update', 'delete'], ['Folder'], project)
+        : anyProjectWrite(['Folder']),
     canManageDatasources: (project?: string) =>
       project
         ? hasPersesPermission(perms, ['create', 'update', 'delete'], ['Datasource', 'GlobalDatasource'], project)
         : anyProjectWrite(['Datasource', 'GlobalDatasource']),
+    canManageGlobalDatasources: hasPersesPermission(perms, ['create', 'update', 'delete'], ['GlobalDatasource']),
+    canManageSecrets: (project?: string) =>
+      project
+        ? hasPersesPermission(perms, ['create', 'update', 'delete'], ['Secret', 'GlobalSecret'], project)
+        : anyProjectWrite(['Secret', 'GlobalSecret']),
+    canManageGlobalSecrets: hasPersesPermission(perms, ['create', 'update', 'delete'], ['GlobalSecret']),
+    canManageVariables: (project?: string) =>
+      project
+        ? hasPersesPermission(perms, ['create', 'update', 'delete'], ['Variable', 'GlobalVariable'], project)
+        : anyProjectWrite(['Variable', 'GlobalVariable']),
+    canManageGlobalVariables: hasPersesPermission(perms, ['create', 'update', 'delete'], ['GlobalVariable']),
     canManageAlertRules: canManageSiteSettings(perms),
   };
 }

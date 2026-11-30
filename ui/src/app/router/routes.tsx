@@ -123,6 +123,7 @@ export function AppRoutes({
               canCreateProject={capabilities.canCreateProject}
               canDeleteProject={capabilities.canDeleteProject}
               canManageDashboards={capabilities.canManageDashboards}
+              canManageFolders={capabilities.canManageFolders}
               isSiteAdmin={isSiteAdmin}
               currentUsername={currentUsername}
               availableNamespaces={availableNamespaces}
@@ -207,7 +208,15 @@ export function AppRoutes({
                 onBack={() => onNavigate('/dashboards')}
               />
             ) : (
-              <DatasourcesView canManage={capabilities.canManageDatasources} />
+              <DatasourcesView
+                canManage={capabilities.canManageDatasources}
+                canManageGlobalDatasources={capabilities.canManageGlobalDatasources}
+                canManageSecrets={capabilities.canManageSecrets}
+                canManageGlobalSecrets={capabilities.canManageGlobalSecrets}
+                canManageVariables={capabilities.canManageVariables}
+                canManageGlobalVariables={capabilities.canManageGlobalVariables}
+                isSiteAdmin={isSiteAdmin}
+              />
             )}
           </RouteView>
         }
