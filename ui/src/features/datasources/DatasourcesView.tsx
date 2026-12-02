@@ -12,7 +12,6 @@ import {
   Select,
   Stack,
   Switch,
-  Tab,
   Table,
   TableBody,
   TableCell,
@@ -20,7 +19,6 @@ import {
   TableHead,
   TablePagination,
   TableRow,
-  Tabs,
   TextField,
   Tooltip,
   Typography,
@@ -39,13 +37,11 @@ import { getResourceDisplayName } from '@perses-dev/components';
 import AlertCircle from 'mdi-material-ui/AlertCircle';
 import CheckCircle from 'mdi-material-ui/CheckCircle';
 import DeleteOutline from 'mdi-material-ui/DeleteOutline';
-import KeyOutline from 'mdi-material-ui/KeyOutline';
 import LockOutline from 'mdi-material-ui/LockOutline';
 import PencilOutline from 'mdi-material-ui/PencilOutline';
 import Plus from 'mdi-material-ui/Plus';
 import Refresh from 'mdi-material-ui/Refresh';
 import ShieldCheck from 'mdi-material-ui/ShieldCheck';
-import Variable from 'mdi-material-ui/Variable';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
@@ -185,6 +181,7 @@ const DEFAULT_VARIABLE_FORM_STATE: VariableFormState = {
 };
 
 export function DatasourcesView({
+  defaultTab = 'datasources',
   canManage = () => true,
   canManageGlobalDatasources = true,
   canManageSecrets = () => true,
@@ -193,6 +190,7 @@ export function DatasourcesView({
   canManageGlobalVariables = true,
   isSiteAdmin = false,
 }: {
+  defaultTab?: 'datasources' | 'secrets' | 'variables';
   canManage?: (project?: string) => boolean;
   canManageGlobalDatasources?: boolean;
   canManageSecrets?: (project?: string) => boolean;
@@ -206,10 +204,14 @@ export function DatasourcesView({
   const canCreateAnyVariable = canManageVariables();
   const muiTheme = useTheme();
   const queryClient = useQueryClient();
-  const enforcedNamespaces = useSyncExternalStore(subscribeEnforcedNamespaces, getEnforcedNamespaces);
+  const enforcedNamespaces = useSyncExternalStore(
+    subscribeEnforcedNamespaces,
+    getEnforcedNamespaces,
+    getEnforcedNamespaces,
+  );
   const activeScope = useMemo(() => describeActiveNamespaceScope(enforcedNamespaces), [enforcedNamespaces]);
 
-  const [activeTab, setActiveTab] = useState<'datasources' | 'secrets' | 'variables'>('datasources');
+  const activeTab = defaultTab;
 
   const {
     data: projects = [],
@@ -406,6 +408,9 @@ export function DatasourcesView({
   const [deleting, setDeleting] = useState(false);
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
+  useEffect(() => {
+    setPage(0);
+  }, [defaultTab]);
 
   // Secrets state
   const [secretScopeFilter, setSecretScopeFilter] = useState<string>('ALL');
@@ -895,27 +900,6 @@ export function DatasourcesView({
         </Alert>
       )}
 
-      <Box sx={{ borderBottom: `1px solid ${muiTheme.palette.surface.borderSubtle}` }}>
-        <Tabs
-          value={activeTab}
-          onChange={(_, v: 'datasources' | 'secrets' | 'variables') => setActiveTab(v)}
-        >
-          <Tab value="datasources" label={`Data Sources (${allItems.length})`} />
-          <Tab
-            value="secrets"
-            icon={<KeyOutline fontSize="small" />}
-            iconPosition="start"
-            label={`Secrets (${allSecrets.length})`}
-          />
-          <Tab
-            value="variables"
-            icon={<Variable fontSize="small" />}
-            iconPosition="start"
-            label={`Variables (${visibleVariables.length})`}
-          />
-        </Tabs>
-      </Box>
-
       {activeTab === 'datasources' && (
       <Card>
         <Box
@@ -943,6 +927,7 @@ export function DatasourcesView({
 
             <FormControl size="small" sx={{ minWidth: 180 }}>
               <Select
+                SelectDisplayProps={{ 'aria-label': 'Filter datasources by scope' }}
                 value={scopeFilter}
                 onChange={(e) => {
                   setScopeFilter(e.target.value);
@@ -1005,7 +990,7 @@ export function DatasourcesView({
           </Stack>
         </Box>
 
-        <TableContainer>
+        <TableContainer tabIndex={0} aria-label="Data sources table">
           <Table size="small">
             <TableHead>
               <TableRow>
@@ -1199,7 +1184,11 @@ export function DatasourcesView({
                 sx={{ width: { xs: '100%', sm: 270 }, '& .MuiInputBase-input': { fontSize: 13, py: 0.75 } }}
               />
               <FormControl size="small" sx={{ minWidth: 180 }}>
-                <Select value={secretScopeFilter} onChange={(e) => setSecretScopeFilter(e.target.value)}>
+                <Select
+                  SelectDisplayProps={{ 'aria-label': 'Filter secrets by scope' }}
+                  value={secretScopeFilter}
+                  onChange={(e) => setSecretScopeFilter(e.target.value)}
+                >
                   <MenuItem value="ALL">All scopes ({allSecrets.length})</MenuItem>
                   <MenuItem value="global">Global ({globalSecrets.length})</MenuItem>
                   {projects.map((p) => (
@@ -1223,7 +1212,7 @@ export function DatasourcesView({
               <CircularProgress size={26} />
             </Stack>
           ) : (
-            <TableContainer>
+            <TableContainer tabIndex={0} aria-label="Secrets table">
               <Table size="small">
                 <TableHead>
                   <TableRow>
@@ -1332,7 +1321,11 @@ export function DatasourcesView({
                 sx={{ width: { xs: '100%', sm: 270 }, '& .MuiInputBase-input': { fontSize: 13, py: 0.75 } }}
               />
               <FormControl size="small" sx={{ minWidth: 180 }}>
-                <Select value={varScopeFilter} onChange={(e) => setVarScopeFilter(e.target.value)}>
+                <Select
+                  SelectDisplayProps={{ 'aria-label': 'Filter variables by scope' }}
+                  value={varScopeFilter}
+                  onChange={(e) => setVarScopeFilter(e.target.value)}
+                >
                   <MenuItem value="ALL">All scopes ({visibleVariables.length})</MenuItem>
                   <MenuItem value="global">
                     Global ({visibleVariables.filter((v) => v.scope === 'global').length})
@@ -1370,7 +1363,7 @@ export function DatasourcesView({
               <CircularProgress size={26} />
             </Stack>
           ) : (
-            <TableContainer>
+            <TableContainer tabIndex={0} aria-label="Variables table">
               <Table size="small">
                 <TableHead>
                   <TableRow>

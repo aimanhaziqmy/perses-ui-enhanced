@@ -236,6 +236,8 @@ export function RoleViewPermissionsCard({
         </Box>
 
         <TableContainer
+          tabIndex={0}
+          aria-label="Role view permissions matrix"
           sx={{
             border: `1px solid ${theme.palette.surface.borderSubtle}`,
             borderRadius: 1.5,

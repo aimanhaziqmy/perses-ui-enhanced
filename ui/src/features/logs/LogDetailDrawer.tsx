@@ -17,36 +17,17 @@ import {
   Typography,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
+import Close from 'mdi-material-ui/Close';
 
-import type { LogLevel, VictoriaLogEntry } from '@/lib/api/logs';
+import type { VictoriaLogEntry } from '@/lib/api/logs';
 import { classifyLogLevel } from '@/lib/api/logs';
 import { JsonViewer } from '@/components/ui/JsonViewer';
-import { LOG_LEVEL_META } from './LogsHistogramChart';
-import { formatCompactTs, formatFullTsFromIso } from './logsExplorerHelpers';
+import { LevelBadge, formatCompactTs, formatFullTsFromIso } from './logsExplorerHelpers';
 
 function formatDrawerWidth(size: 'small' | 'medium' | 'large'): string {
   if (size === 'small') return '440px';
   if (size === 'large') return '820px';
   return '620px';
-}
-
-function LevelBadge({ level }: { level: LogLevel }) {
-  const meta = LOG_LEVEL_META[level];
-  return (
-    <Chip
-      size="small"
-      label={meta.short}
-      sx={{
-        height: 20,
-        fontSize: 10.5,
-        fontWeight: 700,
-        fontFamily: 'monospace',
-        bgcolor: `${meta.color}1A`,
-        color: meta.color,
-        border: `1px solid ${meta.color}4D`,
-      }}
-    />
-  );
 }
 
 export interface LogDetailDrawerProps {
@@ -137,7 +118,7 @@ export function LogDetailDrawer({
                 </ToggleButton>
               </ToggleButtonGroup>
               <IconButton size="small" onClick={onClose} aria-label="Close detail drawer">
-                ✕
+                <Close fontSize="small" />
               </IconButton>
             </Stack>
           </Box>

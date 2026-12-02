@@ -327,8 +327,9 @@ export function DashboardDialogs({
               {createMode === 'clone' && (
                 <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
                   <FormControl size="small" fullWidth>
-                    <InputLabel>Source Project</InputLabel>
+                    <InputLabel id="clone-source-project-label">Source Project</InputLabel>
                     <Select
+                      labelId="clone-source-project-label"
                       label="Source Project"
                       value={cloneSourceProject}
                       onChange={(e) => {
@@ -345,8 +346,9 @@ export function DashboardDialogs({
                   </FormControl>
 
                   <FormControl size="small" fullWidth>
-                    <InputLabel>Source Dashboard</InputLabel>
+                    <InputLabel id="clone-source-dashboard-label">Source Dashboard</InputLabel>
                     <Select
+                      labelId="clone-source-dashboard-label"
                       label="Source Dashboard"
                       value={cloneSourceDashboard}
                       onChange={(e) => onChangeCloneSourceDashboard(e.target.value)}
@@ -408,6 +410,7 @@ export function DashboardDialogs({
                     value={importJsonText}
                     onChange={(e) => onChangeImportJsonText(e.target.value)}
                     fullWidth
+                    inputProps={{ 'aria-label': 'Dashboard JSON definition' }}
                     InputProps={{ sx: { fontFamily: 'monospace', fontSize: 12 } }}
                   />
 

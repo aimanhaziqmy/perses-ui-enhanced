@@ -55,9 +55,13 @@ export function subscribeEnforcedNamespaces(listener: () => void): () => void {
   };
 }
 
-export function setEnforcedNamespaces(namespaces: string[] | null): void {
+export function setEnforcedNamespaces(
+  namespaces: string[] | null,
+  options?: { notify?: boolean },
+): void {
   enforcedNamespaces =
     namespaces && namespaces.length > 0 ? [...namespaces] : namespaces === null ? null : [NO_WORKSPACE_SENTINEL];
+  if (options?.notify === false) return;
   for (const listener of scopeListeners) {
     listener();
   }
@@ -385,9 +389,9 @@ function hasExactMatcher(inner: string, matcher: string): boolean {
       continue;
     }
     if (inner.startsWith(matcher, i)) {
-      const prevOk = i === 0 || /[\s,{]/.test(inner[i - 1]);
+      const prevOk = i === 0 || /[\s,{(]/.test(inner[i - 1]);
       const nextIdx = i + matcher.length;
-      const nextOk = nextIdx === inner.length || /[\s,}]/.test(inner[nextIdx]);
+      const nextOk = nextIdx === inner.length || /[\s,})]/.test(inner[nextIdx]);
       if (prevOk && nextOk) return true;
     }
     i++;
@@ -559,13 +563,218 @@ export function injectPromQLNamespaceFilter(expr: string, namespaces: string[]):
   return out;
 }
 
+function escapeTempoString(s: string): string {
+  return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function buildTempoNamespaceTraceQLMatcher(nsList: string[]): string {
+  if (nsList.length === 1) {
+    return `k8s.namespace.name="${escapeTempoString(nsList[0])}"`;
+  }
+  return `k8s.namespace.name=~"^(${nsList.map(escapeRegexLiteral).join('|')})$"`;
+}
+
+function parseTempoTags(rawTags: string): Array<{ raw: string; key: string; value: string; wasQuoted: boolean }> {
+  const trimmed = rawTags.trim();
+  if (!trimmed) return [];
+  const tokens: string[] = [];
+  let current = '';
+  let quote: string | null = null;
+  let escaped = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current) tokens.push(current);
+
+  return tokens.map((tok) => {
+    const eqIdx = tok.indexOf('=');
+    if (eqIdx <= 0) return { raw: tok, key: '', value: '', wasQuoted: false };
+    const key = tok.slice(0, eqIdx).trim();
+    const rawVal = tok.slice(eqIdx + 1).trim();
+    let wasQuoted = false;
+    let val = rawVal;
+    if (
+      (rawVal.length >= 2 && rawVal.startsWith('"') && rawVal.endsWith('"')) ||
+      (rawVal.length >= 2 && rawVal.startsWith("'") && rawVal.endsWith("'"))
+    ) {
+      wasQuoted = true;
+      val = rawVal.slice(1, -1).replace(/\\(.)/g, '$1');
+    }
+    return { raw: tok, key, value: val, wasQuoted };
+  });
+}
+
+function hasUnquotedOrOrNegation(inner: string): boolean {
+  let i = 0;
+  let depthQuote: string | null = null;
+  while (i < inner.length) {
+    const ch = inner[i];
+    if (depthQuote) {
+      if (ch === '\\' && depthQuote !== '`') {
+        i += 2;
+        continue;
+      }
+      if (ch === depthQuote) depthQuote = null;
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      depthQuote = ch;
+      i++;
+      continue;
+    }
+    if (ch === '|' && inner[i + 1] === '|') return true;
+    if (ch === '!' && inner[i + 1] !== '=' && inner[i + 1] !== '~') return true;
+    i++;
+  }
+  return false;
+}
+
+function isTraceQLBlockAlreadyScoped(inner: string, nsList: string[], exactMatcher: string): boolean {
+  if (hasUnquotedOrOrNegation(inner)) return false;
+  if (hasExactMatcher(inner, exactMatcher)) return true;
+  let i = 0;
+  const len = inner.length;
+  let depthQuote: string | null = null;
+  let foundAllowedEq = false;
+  const targetAttr = 'k8s.namespace.name';
+  while (i < len) {
+    const ch = inner[i];
+    if (depthQuote) {
+      if (ch === '\\' && depthQuote !== '`') {
+        i += 2;
+        continue;
+      }
+      if (ch === depthQuote) depthQuote = null;
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      depthQuote = ch;
+      i++;
+      continue;
+    }
+    if (inner.startsWith(targetAttr, i)) {
+      const prevOk = i === 0 || /[\s(&.]/.test(inner[i - 1]);
+      const afterKey = i + targetAttr.length;
+      if (prevOk && (afterKey === len || /[\s=!~]/.test(inner[afterKey]))) {
+        let k = afterKey;
+        while (k < len && /\s/.test(inner[k])) k++;
+        if (inner[k] === '=' && inner[k + 1] !== '~') {
+          k++;
+          while (k < len && /\s/.test(inner[k])) k++;
+          if (inner[k] === '"' || inner[k] === "'") {
+            const qEnd = readBalancedQuoted(inner, k);
+            const rawVal = inner.slice(k + 1, qEnd - 1).replace(/\\(.)/g, '$1');
+            if (!nsList.includes(rawVal)) return false;
+            foundAllowedEq = true;
+            i = qEnd;
+            continue;
+          }
+        }
+        return false;
+      }
+    }
+    i++;
+  }
+  return foundAllowedEq;
+}
+
+function injectTraceQLNamespaceFilter(rawQ: string, nsList: string[]): string {
+  const matcher = buildTempoNamespaceTraceQLMatcher(nsList);
+  const trimmed = rawQ.trim();
+  if (!trimmed || trimmed === '{}') return `{${matcher}}`;
+
+  let out = '';
+  let i = 0;
+  const len = trimmed.length;
+  let blockCount = 0;
+
+  while (i < len) {
+    const ch = trimmed[i];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const qEnd = readBalancedQuoted(trimmed, i);
+      out += trimmed.slice(i, qEnd);
+      i = qEnd;
+      continue;
+    }
+    if (ch === '|') {
+      out += trimmed.slice(i);
+      break;
+    }
+    if (ch === '{') {
+      blockCount++;
+      let j = i + 1;
+      while (j < len && trimmed[j] !== '}') {
+        if (trimmed[j] === '"' || trimmed[j] === "'" || trimmed[j] === '`') {
+          j = readBalancedQuoted(trimmed, j);
+          continue;
+        }
+        j++;
+      }
+      const hasClose = j < len && trimmed[j] === '}';
+      const inner = trimmed.slice(i + 1, j);
+      if (isTraceQLBlockAlreadyScoped(inner, nsList, matcher)) {
+        out += trimmed.slice(i, hasClose ? j + 1 : j);
+      } else {
+        const cleanInner = inner.trim();
+        if (!cleanInner) {
+          out += `{${matcher}}`;
+        } else if (hasUnquotedOrOrNegation(cleanInner)) {
+          out += `{(${cleanInner}) && ${matcher}}`;
+        } else {
+          out += `{${cleanInner} && ${matcher}}`;
+        }
+      }
+      i = hasClose ? j + 1 : j;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+
+  if (blockCount === 0) {
+    return trimmed.startsWith('|') ? `{${matcher}} ${trimmed}` : `{${matcher}}`;
+  }
+  return out;
+}
+
 export function rewriteProxyRequestForNamespaces(
   input: RequestInfo | URL,
   init?: RequestInit,
   overrideNamespaces?: string[] | null,
 ): { input: RequestInfo | URL; init?: RequestInit } {
-  const activeNs = overrideNamespaces !== undefined ? overrideNamespaces : enforcedNamespaces;
-  if (!activeNs) return { input, init };
+  const activeNsRaw = overrideNamespaces !== undefined ? overrideNamespaces : enforcedNamespaces;
+  if (!activeNsRaw) return { input, init };
+  const activeNs = activeNsRaw.length > 0 ? activeNsRaw : [NO_WORKSPACE_SENTINEL];
 
   const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
   if (!urlStr.includes('/proxy/')) return { input, init };
@@ -594,9 +803,18 @@ export function rewriteProxyRequestForNamespaces(
   const isJaegerV2Traces = path.endsWith('/api/traces');
   const isJaegerV3Traces = path.endsWith('/api/v3/traces');
   const isTempoSearch = path.endsWith('/api/search');
+  const isTempoTagValues = /\/api\/(?:v2\/)?search\/tag\/[^/]+\/values$/.test(path);
   const isTraceServices = path.endsWith('/api/services') || path.endsWith('/api/v3/services');
 
-  if (!isVictoriaLogs && !isPrometheus && !isJaegerV2Traces && !isJaegerV3Traces && !isTempoSearch && !isTraceServices) {
+  if (
+    !isVictoriaLogs &&
+    !isPrometheus &&
+    !isJaegerV2Traces &&
+    !isJaegerV3Traces &&
+    !isTempoSearch &&
+    !isTempoTagValues &&
+    !isTraceServices
+  ) {
     return { input, init };
   }
 
@@ -658,7 +876,7 @@ export function rewriteProxyRequestForNamespaces(
     }
   }
 
-  if (isJaegerV2Traces && activeNs.length === 1) {
+  if (isJaegerV2Traces) {
     let tagMap: Record<string, string> = {};
     const rawTags = urlObj.searchParams.get('tags');
     if (rawTags) {
@@ -671,23 +889,65 @@ export function rewriteProxyRequestForNamespaces(
         // Ignore malformed client tags and overwrite with enforced namespace map
       }
     }
-    tagMap['k8s.namespace.name'] = activeNs[0];
+    const existingJ2Ns = tagMap['k8s.namespace.name'];
+    if (activeNs.length === 1 || typeof existingJ2Ns !== 'string' || !activeNs.includes(existingJ2Ns)) {
+      tagMap['k8s.namespace.name'] = activeNs[0];
+    }
     urlObj.searchParams.set('tags', JSON.stringify(tagMap));
   }
 
-  if (isJaegerV3Traces && activeNs.length === 1) {
-    urlObj.searchParams.set('query.attributes[k8s.namespace.name]', activeNs[0]);
+  if (isJaegerV3Traces) {
+    const existingJ3Ns = urlObj.searchParams.get('query.attributes[k8s.namespace.name]');
+    if (activeNs.length === 1 || !existingJ3Ns || !activeNs.includes(existingJ3Ns)) {
+      urlObj.searchParams.set('query.attributes[k8s.namespace.name]', activeNs[0]);
+    }
   }
 
-  if (isTempoSearch && activeNs.length === 1) {
-    const existingTags = (urlObj.searchParams.get('tags') ?? '').trim();
-    const escaped = activeNs[0].replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    const nsTag = `k8s.namespace.name="${escaped}"`;
-    urlObj.searchParams.set('tags', existingTags ? `${existingTags} ${nsTag}` : nsTag);
+  if (isTempoSearch) {
+    if (urlObj.searchParams.has('q')) {
+      urlObj.searchParams.set('q', injectTraceQLNamespaceFilter(urlObj.searchParams.get('q') ?? '', activeNs));
+      urlObj.searchParams.delete('tags');
+    } else {
+      const existingTags = urlObj.searchParams.getAll('tags').join(' ').trim();
+      const entries = parseTempoTags(existingTags);
+      const nsValues = entries.filter((e) => e.key === 'k8s.namespace.name').map((e) => e.value);
+      const otherEntries = entries.filter((e) => e.key !== 'k8s.namespace.name');
+      const allAllowed = nsValues.length > 0 && nsValues.every((v) => activeNs.includes(v));
+      if (allAllowed) {
+        urlObj.searchParams.set('tags', existingTags);
+      } else {
+        if (activeNs.length === 1) {
+          const nextTags = otherEntries.map((e) => e.raw).filter(Boolean);
+          nextTags.push(`k8s.namespace.name="${escapeTempoString(activeNs[0])}"`);
+          urlObj.searchParams.set('tags', nextTags.join(' '));
+        } else {
+          const terms = otherEntries
+            .filter((e) => e.key)
+            .map((e) => {
+              if (e.wasQuoted) return `${e.key}="${escapeTempoString(e.value)}"`;
+              if (e.value === 'true' || e.value === 'false' || /^-?\d+(\.\d+)?$/.test(e.value)) {
+                return `${e.key}=${e.value}`;
+              }
+              return `${e.key}="${escapeTempoString(e.value)}"`;
+            });
+          terms.push(buildTempoNamespaceTraceQLMatcher(activeNs));
+          urlObj.searchParams.set('q', `{${terms.join(' && ')}}`);
+          urlObj.searchParams.delete('tags');
+        }
+      }
+    }
   }
 
-  if (isTraceServices && activeNs.length === 1) {
-    urlObj.searchParams.set('namespace', activeNs[0]);
+  if (isTempoTagValues) {
+    const rawQ = urlObj.searchParams.get('q') ?? '{}';
+    urlObj.searchParams.set('q', injectTraceQLNamespaceFilter(rawQ, activeNs));
+  }
+
+  if (isTraceServices) {
+    const existingSvcNs = urlObj.searchParams.get('namespace');
+    if (activeNs.length === 1 || !existingSvcNs || !activeNs.includes(existingSvcNs)) {
+      urlObj.searchParams.set('namespace', activeNs[0]);
+    }
   }
 
   const finalUrl = urlStr.startsWith('http') ? urlObj.toString() : `${urlObj.pathname}${urlObj.search}`;

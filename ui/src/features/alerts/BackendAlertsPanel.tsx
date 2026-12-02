@@ -31,7 +31,7 @@ import { ViewEmptyState, ViewLoadingState } from '@/components/ui/ViewStates';
 
 export function BackendAlertsPanel() {
   const theme = useTheme();
-  const { targets: promTargets } = useDatasourceTargets('PrometheusDatasource');
+  const { targets: promTargets, isLoading: loadingDatasources } = useDatasourceTargets('PrometheusDatasource');
   const [selectedKey, setSelectedKey] = useState<string>('');
 
   useEffect(() => {
@@ -94,11 +94,15 @@ export function BackendAlertsPanel() {
     [alerts],
   );
 
+  if (loadingDatasources) {
+    return <ViewLoadingState message="Loading data sources..." />;
+  }
+
   if (!activeTarget) {
     return (
       <ViewEmptyState
         title="No Prometheus data source configured"
-        description="Add a PrometheusDatasource in Integrations -> Data sources to query /api/v1/rules and /api/v1/alerts."
+        description="Add a PrometheusDatasource in Integrations → Data Sources to query /api/v1/rules and /api/v1/alerts."
       />
     );
   }
@@ -133,8 +137,9 @@ export function BackendAlertsPanel() {
             </Tooltip>
 
             <FormControl size="small" sx={{ minWidth: 220 }}>
-              <InputLabel>Data Source</InputLabel>
+              <InputLabel id="backend-alerts-ds-label">Data Source</InputLabel>
               <Select
+                labelId="backend-alerts-ds-label"
                 label="Data Source"
                 value={activeKey}
                 onChange={(e) => setSelectedKey(e.target.value)}
@@ -180,7 +185,11 @@ export function BackendAlertsPanel() {
                   No active alerts reported by backend.
                 </Typography>
               ) : (
-                <TableContainer sx={{ border: `1px solid ${theme.palette.surface.borderSubtle}`, borderRadius: 1 }}>
+                <TableContainer
+                  tabIndex={0}
+                  aria-label="Active backend alerts table"
+                  sx={{ border: `1px solid ${theme.palette.surface.borderSubtle}`, borderRadius: 1 }}
+                >
                   <Table size="small">
                     <TableHead>
                       <TableRow>
@@ -239,7 +248,11 @@ export function BackendAlertsPanel() {
                   No backend rules returned by datasource.
                 </Typography>
               ) : (
-                <TableContainer sx={{ border: `1px solid ${theme.palette.surface.borderSubtle}`, borderRadius: 1 }}>
+                <TableContainer
+                  tabIndex={0}
+                  aria-label="Backend rule groups table"
+                  sx={{ border: `1px solid ${theme.palette.surface.borderSubtle}`, borderRadius: 1 }}
+                >
                   <Table size="small">
                     <TableHead>
                       <TableRow>

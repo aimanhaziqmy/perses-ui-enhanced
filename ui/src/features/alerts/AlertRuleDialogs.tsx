@@ -107,8 +107,9 @@ export function AlertRuleDialogs({
                 />
 
                 <FormControl size="small" fullWidth>
-                  <InputLabel>Severity</InputLabel>
+                  <InputLabel id="alert-rule-severity-label">Severity</InputLabel>
                   <Select
+                    labelId="alert-rule-severity-label"
                     label="Severity"
                     value={form.severity}
                     onChange={(e) =>
@@ -124,8 +125,9 @@ export function AlertRuleDialogs({
 
               <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
                 <FormControl size="small" fullWidth>
-                  <InputLabel>Query Engine</InputLabel>
+                  <InputLabel id="alert-rule-engine-label">Query Engine</InputLabel>
                   <Select
+                    labelId="alert-rule-engine-label"
                     label="Query Engine"
                     value={form.datasourceType}
                     onChange={(e) =>
@@ -142,8 +144,9 @@ export function AlertRuleDialogs({
                 </FormControl>
 
                 <FormControl size="small" fullWidth>
-                  <InputLabel>Target Datasource</InputLabel>
+                  <InputLabel id="alert-rule-datasource-label">Target Datasource</InputLabel>
                   <Select
+                    labelId="alert-rule-datasource-label"
                     label="Target Datasource"
                     value={form.datasourceName}
                     onChange={(e) => onChangeForm((prev) => ({ ...prev, datasourceName: e.target.value }))}
@@ -181,8 +184,9 @@ export function AlertRuleDialogs({
 
               <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
                 <FormControl size="small" fullWidth>
-                  <InputLabel>Fire Condition</InputLabel>
+                  <InputLabel id="alert-rule-condition-label">Fire Condition</InputLabel>
                   <Select
+                    labelId="alert-rule-condition-label"
                     label="Fire Condition"
                     value={form.conditionOp}
                     onChange={(e) =>

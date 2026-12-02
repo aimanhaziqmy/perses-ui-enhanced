@@ -211,6 +211,7 @@ victoriaMetrics:
           - job_name: perses
             static_configs:
               - targets: ["perses:8080"]
+          # When victoriaTraces.enabled is false, override this target to match your external victoriaTraces.serviceUrl host:port
           - job_name: victoriatraces
             static_configs:
               - targets: ["victoria-traces:10428"]
@@ -439,6 +440,9 @@ observabilityUi:
 # ------------------------------------------------------------------------------
 victoriaTraces:
   enabled: true
+  # External/existing service endpoint used by Perses provisioning when victoriaTraces.enabled is false
+  # (e.g. "http://vt-vt-single-server.victoria-logs.svc.cluster.local:10428"; "/select/jaeger" is appended automatically if omitted)
+  serviceUrl: ""
   image:
     repository: victoriametrics/victoria-traces
     tag: v0.13.0

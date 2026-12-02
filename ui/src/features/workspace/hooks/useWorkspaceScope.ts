@@ -1,14 +1,26 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { queryKeys } from '@/lib/api/queryKeys';
 import { fetchPersesUser } from '@/lib/api/rbac';
 import {
   NO_WORKSPACE_SENTINEL,
   fetchWorkspaceMap,
+  getNamespaceScopeKey,
   resolveUserWorkspaces,
   setEnforcedNamespaces,
 } from '@/lib/api/workspace';
+
+function isPersesScopedQueryKey(queryKey: readonly unknown[]): boolean {
+  const root = queryKey[0];
+  return (
+    root === 'query' ||
+    root === 'annotation' ||
+    root === 'listDatasourceSelectItems' ||
+    root === 'getDatasourceClient' ||
+    root === 'getDatasource'
+  );
+}
 
 export function useWorkspaceScope({
   sessionAuthenticated,
@@ -100,10 +112,60 @@ export function useWorkspaceScope({
     return [userWorkspaces[0].namespace];
   }, [isNamespaceScoped, userWorkspaces, selectedWorkspaceNs]);
 
+  const workspaceScopeKey = useMemo(
+    () => getNamespaceScopeKey(activeScopedNamespaces),
+    [activeScopedNamespaces],
+  );
+  const prevScopeKeyRef = useRef<string>(getNamespaceScopeKey());
+
+  // Synchronize enforcedNamespaces immediately during render (without notifying external-store
+  // subscribers mid-render) so child queries and persesFetchFn observe the new scope on Frame 1.
+  if (prevScopeKeyRef.current !== workspaceScopeKey) {
+    setEnforcedNamespaces(activeScopedNamespaces, { notify: false });
+  }
+
+  const selectWorkspaceNs = useCallback(
+    (nextNs: string) => {
+      if (nextNs === selectedWorkspaceNs) return;
+      let nextNamespaces: string[] | null = null;
+      if (isNamespaceScoped) {
+        if (userWorkspaces.length === 0) {
+          nextNamespaces = [NO_WORKSPACE_SENTINEL];
+        } else if (nextNs === '__all__') {
+          nextNamespaces = userWorkspaces.map((w) => w.namespace);
+        } else if (nextNs && userWorkspaces.some((w) => w.namespace === nextNs)) {
+          nextNamespaces = [nextNs];
+        } else {
+          nextNamespaces = [userWorkspaces[0].namespace];
+        }
+      }
+      const nextScopeKey = getNamespaceScopeKey(nextNamespaces);
+      if (nextScopeKey !== prevScopeKeyRef.current) {
+        prevScopeKeyRef.current = nextScopeKey;
+        setEnforcedNamespaces(nextNamespaces);
+        queryClient.removeQueries({ queryKey: queryKeys.proxyPrefix });
+        queryClient.removeQueries({ predicate: (q) => isPersesScopedQueryKey(q.queryKey) });
+      }
+      setSelectedWorkspaceNs(nextNs);
+    },
+    [isNamespaceScoped, queryClient, selectedWorkspaceNs, userWorkspaces],
+  );
+
   useEffect(() => {
+    const scopeChanged = prevScopeKeyRef.current !== workspaceScopeKey;
+    prevScopeKeyRef.current = workspaceScopeKey;
     setEnforcedNamespaces(activeScopedNamespaces);
-    void queryClient.removeQueries({ queryKey: queryKeys.proxyPrefix });
-  }, [activeScopedNamespaces, queryClient]);
+    if (scopeChanged) {
+      void queryClient.removeQueries({ queryKey: queryKeys.proxyPrefix });
+      void queryClient.removeQueries({
+        predicate: (q) => isPersesScopedQueryKey(q.queryKey),
+        type: 'inactive',
+      });
+      void queryClient.invalidateQueries({
+        predicate: (q) => isPersesScopedQueryKey(q.queryKey),
+      });
+    }
+  }, [activeScopedNamespaces, workspaceScopeKey, queryClient]);
 
   const workspaceContext = useMemo(() => {
     const urlProject = searchParams.get('project')?.trim() || '';
@@ -136,8 +198,9 @@ export function useWorkspaceScope({
     allWorkspaceNamespaces,
     isNamespaceScoped,
     selectedWorkspaceNs,
-    setSelectedWorkspaceNs,
+    setSelectedWorkspaceNs: selectWorkspaceNs,
     activeScopedNamespaces,
+    workspaceScopeKey,
     workspaceContext,
   };
 }

@@ -160,6 +160,7 @@ export function QueryActivityTab() {
               {vlTargets.length > 1 && (
                 <FormControl size="small" sx={{ minWidth: 180 }}>
                   <Select
+                    SelectDisplayProps={{ 'aria-label': 'VictoriaLogs datasource' }}
                     value={selectedTargetKey}
                     onChange={(e) => setSelectedTargetKey(e.target.value)}
                     sx={{ height: 32, fontSize: 12.5 }}
@@ -314,7 +315,7 @@ export function QueryActivityTab() {
                 <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
                   Top Actors
                 </Typography>
-                <TableContainer sx={{ maxHeight: 320 }}>
+                <TableContainer tabIndex={0} aria-label="Top actors table" sx={{ maxHeight: 320 }}>
                   <Table size="small" stickyHeader>
                     <TableHead>
                       <TableRow>
@@ -352,7 +353,7 @@ export function QueryActivityTab() {
                 <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
                   Top Query Shapes / Paths
                 </Typography>
-                <TableContainer sx={{ maxHeight: 320 }}>
+                <TableContainer tabIndex={0} aria-label="Top query shapes table" sx={{ maxHeight: 320 }}>
                   <Table size="small" stickyHeader>
                     <TableHead>
                       <TableRow>
@@ -430,7 +431,7 @@ export function QueryActivityTab() {
                   </Typography>
                 </Box>
               ) : (
-                <TableContainer sx={{ maxHeight: 340 }}>
+                <TableContainer tabIndex={0} aria-label="Recent failed requests table" sx={{ maxHeight: 340 }}>
                   <Table size="small" stickyHeader>
                     <TableHead>
                       <TableRow>

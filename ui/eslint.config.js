@@ -36,6 +36,19 @@ export default tseslint.config(
           ],
         },
       ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Literal[value=/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/]',
+          message:
+            'Hardcoded hex color literals are forbidden in src/features/**; use semantic tokens from theme.palette or @/theme/persesTheme.',
+        },
+        {
+          selector: 'TemplateElement[value.raw=/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/]',
+          message:
+            'Hardcoded hex color template literals are forbidden in src/features/**; use semantic tokens from theme.palette or @/theme/persesTheme.',
+        },
+      ],
     },
   },
 );

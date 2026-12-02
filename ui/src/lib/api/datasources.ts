@@ -5,7 +5,7 @@ import type {
   GlobalDatasourceResource,
 } from '@perses-dev/client';
 import { buildProxyUrl } from '@perses-dev/client';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
 import { fetchProjects } from './projects';
@@ -284,60 +284,86 @@ async function safeFetchGlobalDatasources(): Promise<GlobalDatasourceResource[]>
 }
 
 export function usePersesDatasourceApi(projectName?: string): DatasourceApi {
+  const queryClient = useQueryClient();
+
   const { data: globalDatasources } = useQuery<GlobalDatasourceResource[]>({
     queryKey: queryKeys.globalDatasources,
     queryFn: safeFetchGlobalDatasources,
   });
 
-  const { data: projectDatasources } = useQuery<DatasourceResource[]>({
+  const { data: projectDatasources, isPreviousData: isPreviousProjectDatasources } = useQuery<DatasourceResource[]>({
     queryKey: projectName ? queryKeys.projectDatasources(projectName) : ['perses', 'datasources', undefined],
     queryFn: () => fetchProjectDatasources(projectName!),
     enabled: Boolean(projectName),
+    keepPreviousData: false,
   });
+
+  const loadProjectDatasources = useCallback(
+    async (project: string): Promise<DatasourceResource[]> => {
+      if (project === projectName && projectDatasources !== undefined && !isPreviousProjectDatasources) {
+        return projectDatasources;
+      }
+      return queryClient.fetchQuery({
+        queryKey: queryKeys.projectDatasources(project),
+        queryFn: () => fetchProjectDatasources(project),
+      });
+    },
+    [isPreviousProjectDatasources, projectDatasources, projectName, queryClient],
+  );
+
+  const loadGlobalDatasources = useCallback(async (): Promise<GlobalDatasourceResource[]> => {
+    if (globalDatasources !== undefined) {
+      return globalDatasources;
+    }
+    return queryClient.fetchQuery({
+      queryKey: queryKeys.globalDatasources,
+      queryFn: safeFetchGlobalDatasources,
+    });
+  }, [globalDatasources, queryClient]);
 
   const getDatasource = useCallback(
     async (project: string, selector: DatasourceSelector) => {
-      const list = project === projectName ? projectDatasources : await fetchProjectDatasources(project);
-      return (list ?? []).find((ds) => {
+      const list = await loadProjectDatasources(project);
+      return list.find((ds) => {
         if (ds.metadata.project !== project) return false;
         if (ds.spec.plugin.kind !== selector.kind) return false;
         if (!selector.name) return Boolean(ds.spec.default);
         return ds.metadata.name.toLowerCase() === selector.name.toLowerCase();
       });
     },
-    [projectDatasources, projectName],
+    [loadProjectDatasources],
   );
 
   const getGlobalDatasource = useCallback(
     async (selector: DatasourceSelector) => {
-      const list = globalDatasources ?? (await safeFetchGlobalDatasources());
+      const list = await loadGlobalDatasources();
       return list.find((ds) => {
         if (ds.spec.plugin.kind !== selector.kind) return false;
         if (!selector.name) return Boolean(ds.spec.default);
         return ds.metadata.name.toLowerCase() === selector.name.toLowerCase();
       });
     },
-    [globalDatasources],
+    [loadGlobalDatasources],
   );
 
   const listDatasources = useCallback(
     async (project: string, pluginKind?: string) => {
-      const list = project === projectName ? projectDatasources : await fetchProjectDatasources(project);
-      return (list ?? []).filter((ds) => {
+      const list = await loadProjectDatasources(project);
+      return list.filter((ds) => {
         if (ds.metadata.project !== project) return false;
         if (pluginKind && ds.spec.plugin.kind !== pluginKind) return false;
         return true;
       });
     },
-    [projectDatasources, projectName],
+    [loadProjectDatasources],
   );
 
   const listGlobalDatasources = useCallback(
     async (pluginKind?: string) => {
-      const list = globalDatasources ?? (await safeFetchGlobalDatasources());
+      const list = await loadGlobalDatasources();
       return list.filter((ds) => (!pluginKind ? true : ds.spec.plugin.kind === pluginKind));
     },
-    [globalDatasources],
+    [loadGlobalDatasources],
   );
 
   return useMemo(

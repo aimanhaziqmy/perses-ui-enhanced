@@ -52,15 +52,14 @@ const TIME_RANGES = [
 ];
 
 import { formatDuration } from '@/lib/format/units';
-
-const SERVICE_COLORS = ['#6366F1', '#10B981', '#F59E0B', '#EC4899', '#06B6D4', '#8B5CF6', '#14B8A6'];
+import { TRACE_SERVICE_PALETTE } from '@/theme/persesTheme';
 
 function serviceColor(service: string): string {
   let hash = 0;
   for (let i = 0; i < service.length; i++) {
     hash = (hash * 31 + service.charCodeAt(i)) | 0;
   }
-  return SERVICE_COLORS[Math.abs(hash) % SERVICE_COLORS.length];
+  return TRACE_SERVICE_PALETTE[Math.abs(hash) % TRACE_SERVICE_PALETTE.length];
 }
 
 const formatDurationUs = (us: number): string => formatDuration(us, 'us');
@@ -110,33 +109,40 @@ export function TracesExplorerView() {
   const [rowsPerPage, setRowsPerPage] = useState<number>(15);
 
   const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
+  const [traceIdInput, setTraceIdInput] = useState<string>('');
   const [selectedSpan, setSelectedSpan] = useState<TraceSpan | null>(null);
   const [copiedId, setCopiedId] = useState<boolean>(false);
 
-  const { data: services = [], isLoading: loadingServices } = useQuery<string[], Error>({
+  const isTempoTarget = activeTarget?.pluginKind === 'TempoDatasource';
+
+  const {
+    data: services = [],
+    isLoading: loadingServices,
+    error: servicesError,
+    refetch: refetchServices,
+  } = useQuery<string[], Error>({
     queryKey: queryKeys.traceServices(selectedTargetKey),
     queryFn: () => fetchTraceServices(activeTarget!),
     enabled: Boolean(activeTarget),
   });
 
   useEffect(() => {
+    if (!loadingServices && services.length === 0) {
+      if (service) setService('');
+      if (operation) setOperation('');
+      return;
+    }
     if (services.length > 0 && (!service || !services.includes(service))) {
       setService(services[0]);
       setOperation('');
     }
-  }, [services, service]);
+  }, [loadingServices, services, service, operation]);
 
-  const { data: operations = [] } = useQuery<string[], Error>({
+  const { data: operations = [], refetch: refetchOperations } = useQuery<string[], Error>({
     queryKey: queryKeys.traceOperations(selectedTargetKey, service),
     queryFn: () => fetchTraceOperations(activeTarget!, service),
-    enabled: Boolean(activeTarget && service),
+    enabled: Boolean(activeTarget && service && !isTempoTarget),
   });
-
-  const timeBounds = useMemo(() => {
-    const end = new Date();
-    const start = new Date(end.getTime() - rangeMinutes * 60 * 1000);
-    return { startIso: start.toISOString(), endIso: end.toISOString() };
-  }, [rangeMinutes, searchNonce]);
 
   const {
     data: traces = [],
@@ -155,18 +161,21 @@ export function TracesExplorerView() {
       limit,
       searchNonce,
     ),
-    queryFn: () =>
-      searchTraces(activeTarget!, {
+    queryFn: () => {
+      const end = new Date();
+      const start = new Date(end.getTime() - rangeMinutes * 60 * 1000);
+      return searchTraces(activeTarget!, {
         service: service || undefined,
         operation: operation || undefined,
-        startIso: timeBounds.startIso,
-        endIso: timeBounds.endIso,
+        startIso: start.toISOString(),
+        endIso: end.toISOString(),
         minDuration,
         maxDuration,
         tags,
         limit,
-      }),
-    enabled: Boolean(activeTarget && (service || activeTarget.pluginKind === 'TempoDatasource')),
+      });
+    },
+    enabled: Boolean(activeTarget && (service || isTempoTarget)),
   });
 
   const selectedTraceSummary = useMemo(
@@ -174,7 +183,12 @@ export function TracesExplorerView() {
     [traces, selectedTraceId],
   );
 
-  const { data: fetchedTraceDetail, isFetching: loadingTraceDetail } = useQuery<TraceDetail, Error>({
+  const {
+    data: fetchedTraceDetail,
+    isFetching: loadingTraceDetail,
+    error: traceDetailError,
+    refetch: refetchTraceDetail,
+  } = useQuery<TraceDetail, Error>({
     queryKey: queryKeys.traceDetail(selectedTargetKey, selectedTraceId ?? ''),
     queryFn: () => fetchTraceById(activeTarget!, selectedTraceId!),
     enabled: Boolean(
@@ -193,7 +207,18 @@ export function TracesExplorerView() {
     } else {
       setSelectedSpan(null);
     }
-  }, [activeTraceDetail?.traceId]);
+  }, [activeTraceDetail]);
+
+  const handleLookupTraceById = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = traceIdInput.trim();
+    if (!trimmed || !activeTarget) return;
+    if (trimmed === selectedTraceId) {
+      void refetchTraceDetail();
+    } else {
+      setSelectedTraceId(trimmed);
+    }
+  };
 
   const maxTraceDurationUs = useMemo(
     () => Math.max(1, ...traces.map((t) => t.durationUs)),
@@ -279,26 +304,38 @@ export function TracesExplorerView() {
                 </Select>
               </FormControl>
 
-              <FormControl size="small" sx={{ minWidth: 200 }} disabled={operations.length === 0}>
-                <InputLabel id="trace-op-label" shrink>Operation</InputLabel>
-                <Select
-                  labelId="trace-op-label"
-                  label="Operation"
-                  displayEmpty
-                  value={operation}
-                  onChange={(e) => {
-                    setOperation(e.target.value);
-                    setPage(0);
-                  }}
-                >
-                  <MenuItem value="">All Operations</MenuItem>
-                  {operations.map((op) => (
-                    <MenuItem key={op} value={op}>
-                      {op}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
+              <Tooltip
+                title={
+                  isTempoTarget
+                    ? 'Operation filtering is not supported on Tempo datasources'
+                    : operations.length === 0
+                      ? 'No operations reported for the selected service'
+                      : ''
+                }
+              >
+                <span>
+                  <FormControl size="small" sx={{ minWidth: 200 }} disabled={isTempoTarget || operations.length === 0}>
+                    <InputLabel id="trace-op-label" shrink>Operation</InputLabel>
+                    <Select
+                      labelId="trace-op-label"
+                      label="Operation"
+                      displayEmpty
+                      value={isTempoTarget ? '' : operation}
+                      onChange={(e) => {
+                        setOperation(e.target.value);
+                        setPage(0);
+                      }}
+                    >
+                      <MenuItem value="">{isTempoTarget ? 'Operations N/A (Tempo)' : 'All Operations'}</MenuItem>
+                      {operations.map((op) => (
+                        <MenuItem key={op} value={op}>
+                          {op}
+                        </MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                </span>
+              </Tooltip>
 
               <FormControl size="small" sx={{ minWidth: 155 }}>
                 <InputLabel id="trace-range-label">Time Range</InputLabel>
@@ -372,28 +409,80 @@ export function TracesExplorerView() {
                   ))}
                 </Select>
               </FormControl>
-              <Tooltip title="Refresh services & traces">
-                <IconButton
-                  size="small"
-                  onClick={() => setSearchNonce((n) => n + 1)}
-                  sx={{ border: `1px solid ${muiTheme.palette.surface.borderSubtle}`, borderRadius: 1 }}
-                >
-                  <Refresh fontSize="small" />
-                </IconButton>
+              <Tooltip title="Refresh services, operations & traces">
+                <span>
+                  <IconButton
+                    size="small"
+                    aria-label="Refresh services, operations and traces"
+                    disabled={!activeTarget}
+                    onClick={() => {
+                      if (!activeTarget) return;
+                      void refetchServices();
+                      if (service && !isTempoTarget) {
+                        void refetchOperations();
+                      }
+                      setSearchNonce((n) => n + 1);
+                    }}
+                    sx={{ border: `1px solid ${muiTheme.palette.surface.borderSubtle}`, borderRadius: 1 }}
+                  >
+                    <Refresh fontSize="small" />
+                  </IconButton>
+                </span>
               </Tooltip>
+            </Stack>
+
+            <Stack
+              component="form"
+              onSubmit={handleLookupTraceById}
+              direction={{ xs: 'column', sm: 'row' }}
+              spacing={1.25}
+              alignItems={{ xs: 'stretch', sm: 'center' }}
+            >
+              <TextField
+                size="small"
+                label="Trace ID"
+                placeholder="Jump directly to Trace ID..."
+                value={traceIdInput}
+                onChange={(e) => setTraceIdInput(e.target.value)}
+                sx={{ flex: 1, maxWidth: { sm: 420 } }}
+              />
+              <Button
+                type="submit"
+                size="small"
+                variant="outlined"
+                disabled={!traceIdInput.trim() || !activeTarget}
+                sx={{ flexShrink: 0 }}
+              >
+                Lookup Trace
+              </Button>
+              {isTempoTarget && (
+                <Typography variant="caption" color="text.secondary">
+                  Note: Tempo does not expose per-service operation lists; use Tags or Trace ID lookup to narrow results.
+                </Typography>
+              )}
             </Stack>
           </Stack>
         </CardContent>
       </Card>
 
+      {servicesError && (
+        <Alert severity="error">Failed to load trace services: {servicesError.message}</Alert>
+      )}
+
       {tracesError && (
         <Alert severity="error">Failed to query traces: {tracesError.message}</Alert>
+      )}
+
+      {traceDetailError && (
+        <Alert severity="error">
+          Failed to load trace {selectedTraceId}: {traceDetailError.message}
+        </Alert>
       )}
 
       {/* Trace Results Table */}
       <Card sx={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
         {fetchingTraces && <LinearProgress />}
-        <TableContainer sx={{ flex: 1, overflowX: 'auto' }}>
+        <TableContainer tabIndex={0} aria-label="Trace search results" sx={{ flex: 1, overflowX: 'auto' }}>
           <Table size="small" stickyHeader sx={{ minWidth: 880 }}>
             <TableHead>
               <TableRow>
@@ -490,6 +579,7 @@ export function TracesExplorerView() {
                           <LinearProgress
                             variant="determinate"
                             value={pct}
+                            aria-label={`Trace duration ${formatDurationUs(tr.durationUs)}`}
                             color={tr.errorCount > 0 ? 'error' : 'primary'}
                             sx={{ height: 5, borderRadius: 1 }}
                           />
@@ -527,6 +617,7 @@ export function TracesExplorerView() {
         selectedTraceId={selectedTraceId}
         activeTraceDetail={activeTraceDetail}
         loadingTraceDetail={loadingTraceDetail}
+        traceDetailError={traceDetailError ?? null}
         selectedSpan={selectedSpan}
         copiedId={copiedId}
         formatDurationUs={formatDurationUs}

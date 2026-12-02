@@ -122,6 +122,51 @@ describe('workspace isolation', () => {
     const tempoUrl = new URL(String(tempo.input), 'http://localhost');
     expect(tempoUrl.searchParams.get('tags')).toBe('service.name="api" k8s.namespace.name="team-a"');
 
+    // Does not duplicate k8s.namespace.name when already present
+    const tempoDedup = rewriteProxyRequestForNamespaces(
+      '/proxy/globaldatasources/tempo/api/search?tags=' +
+        encodeURIComponent('service.name="api" k8s.namespace.name="team-a"'),
+      undefined,
+      ['team-a'],
+    );
+    const tempoDedupUrl = new URL(String(tempoDedup.input), 'http://localhost');
+    expect(tempoDedupUrl.searchParams.get('tags')).toBe('service.name="api" k8s.namespace.name="team-a"');
+
+    // Multi-workspace Tempo search promotes unscoped tags to TraceQL regex `q`
+    const tempoMulti = rewriteProxyRequestForNamespaces(
+      '/proxy/globaldatasources/tempo/api/search?tags=' + encodeURIComponent('service.name="api"'),
+      undefined,
+      ['team-a', 'team-b'],
+    );
+    const tempoMultiUrl = new URL(String(tempoMulti.input), 'http://localhost');
+    expect(tempoMultiUrl.searchParams.has('tags')).toBe(false);
+    expect(tempoMultiUrl.searchParams.get('q')).toBe(
+      '{service.name="api" && k8s.namespace.name=~"^(team-a|team-b)$"}',
+    );
+
+    // Negation bypass in TraceQL `q` must still be constrained to allowed namespace
+    const tempoNegated = rewriteProxyRequestForNamespaces(
+      '/proxy/globaldatasources/tempo/api/search?q=' + encodeURIComponent('{ !( k8s.namespace.name="team-a" ) }'),
+      undefined,
+      ['team-a'],
+    );
+    expect(new URL(String(tempoNegated.input), 'http://localhost').searchParams.get('q')).toBe(
+      '{(!( k8s.namespace.name="team-a" )) && k8s.namespace.name="team-a"}',
+    );
+
+    // Duplicate `tags` query parameters cannot smuggle a disallowed namespace
+    const tempoDuplicateTags = rewriteProxyRequestForNamespaces(
+      '/proxy/globaldatasources/tempo/api/search?tags=' +
+        encodeURIComponent('k8s.namespace.name="team-a"') +
+        '&tags=' +
+        encodeURIComponent('k8s.namespace.name="kube-system"'),
+      undefined,
+      ['team-a', 'team-b'],
+    );
+    const tempoDupUrl = new URL(String(tempoDuplicateTags.input), 'http://localhost');
+    expect(tempoDupUrl.searchParams.has('tags')).toBe(false);
+    expect(tempoDupUrl.searchParams.get('q')).toBe('{k8s.namespace.name=~"^(team-a|team-b)$"}');
+
     const adminReq = rewriteProxyRequestForNamespaces(
       '/proxy/globaldatasources/jaeger/api/traces?service=api',
       undefined,
@@ -270,6 +315,9 @@ describe('workspace isolation', () => {
     setEnforcedNamespaces(['team-x']);
     expect(notifications).toBe(1);
     expect(describeActiveNamespaceScope().label).toBe('Active Scope: team-x');
+    setEnforcedNamespaces(['team-y'], { notify: false });
+    expect(notifications).toBe(1);
+    expect(describeActiveNamespaceScope().label).toBe('Active Scope: team-y');
     unsubscribe();
     setEnforcedNamespaces(null);
     expect(notifications).toBe(1);

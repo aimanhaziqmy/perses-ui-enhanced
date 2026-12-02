@@ -15,13 +15,12 @@ import Logout from 'mdi-material-ui/Logout';
 
 import { MoonIcon, SidebarCollapseIcon, SunIcon } from '@/components/ui/BrandIcons';
 import type { PersesHealthResponse } from '@/lib/api/auth';
-import type { AppViewKey } from '@/lib/api/viewPermissions';
 import type { UserWorkspaceScope } from '@/lib/api/workspace';
 import type { ThemeMode } from '@/theme/persesTheme';
-import { ROUTE_TITLES } from './nav';
+import { type NavKey, ROUTE_TITLES } from './nav';
 
 export interface AppHeaderProps {
-  activeKey: AppViewKey;
+  activeKey: NavKey;
   themeMode: ThemeMode;
   health: PersesHealthResponse | undefined;
   isNamespaceScoped: boolean;
@@ -66,6 +65,7 @@ export function AppHeader({
       <Stack direction="row" spacing={1.25} alignItems="center">
         <IconButton
           size="small"
+          aria-label="Open navigation menu"
           onClick={onOpenMobileMenu}
           sx={{ display: { xs: 'inline-flex', lg: 'none' } }}
         >
@@ -90,6 +90,7 @@ export function AppHeader({
           <FormControl size="small" sx={{ minWidth: 190 }}>
             <Select
               displayEmpty
+              SelectDisplayProps={{ 'aria-label': 'Workspace scope' }}
               value={
                 selectedWorkspaceNs &&
                 (selectedWorkspaceNs === '__all__' ||

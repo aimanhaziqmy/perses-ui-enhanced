@@ -29,12 +29,14 @@ import Magnify from 'mdi-material-ui/Magnify';
 import { useEffect, useMemo, useState } from 'react';
 
 import type { TraceDetail, TraceSpan, TraceTag } from './api/traces';
+import { JsonViewer } from '@/components/ui/JsonViewer';
 import { ViewLoadingState } from '@/components/ui/ViewStates';
 
 export interface TraceDetailDrawerProps {
   selectedTraceId: string | null;
   activeTraceDetail: TraceDetail | null | undefined;
   loadingTraceDetail: boolean;
+  traceDetailError?: Error | null;
   selectedSpan: TraceSpan | null;
   copiedId: boolean;
   formatDurationUs: (us: number) => string;
@@ -83,6 +85,7 @@ export function TraceDetailDrawer({
   selectedTraceId,
   activeTraceDetail,
   loadingTraceDetail,
+  traceDetailError,
   selectedSpan,
   copiedId,
   formatDurationUs,
@@ -98,7 +101,6 @@ export function TraceDetailDrawer({
   const [serviceFilter, setServiceFilter] = useState<string | null>(null);
   const [collapsedSpanIds, setCollapsedSpanIds] = useState<Set<string>>(new Set());
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('attributes');
-  const [copiedJson, setCopiedJson] = useState(false);
 
   useEffect(() => {
     setSpanSearch('');
@@ -106,10 +108,9 @@ export function TraceDetailDrawer({
     setServiceFilter(null);
     setCollapsedSpanIds(new Set());
     setInspectorTab('attributes');
-    setCopiedJson(false);
   }, [selectedTraceId]);
 
-  const spans = activeTraceDetail?.spans ?? [];
+  const spans = useMemo(() => activeTraceDetail?.spans ?? [], [activeTraceDetail?.spans]);
 
   const serviceCounts = useMemo(() => {
     const counts = new Map<string, { total: number; errors: number }>();
@@ -189,23 +190,19 @@ export function TraceDetailDrawer({
   const totalUs = Math.max(1, activeTraceDetail?.durationUs ?? 1);
   const rulerTicks = [0, 0.25, 0.5, 0.75, 1];
 
-  const handleCopyJson = async () => {
-    if (!selectedSpan) return;
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(selectedSpan, null, 2));
-      setCopiedJson(true);
-      setTimeout(() => setCopiedJson(false), 1500);
-    } catch {
-      // Clipboard may be unavailable in non-HTTPS contexts
-    }
-  };
-
   return (
     <Drawer
       anchor="right"
       open={Boolean(selectedTraceId)}
       onClose={onClose}
-      PaperProps={{ sx: { width: { xs: '100%', lg: '86%' }, maxWidth: 1360 } }}
+      PaperProps={{
+        sx: {
+          width: { xs: '100%', lg: '86%' },
+          maxWidth: 1360,
+          bgcolor: muiTheme.palette.surface.bgSurface,
+          backgroundImage: 'none',
+        },
+      }}
     >
       <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
         {/* Header */}
@@ -298,13 +295,19 @@ export function TraceDetailDrawer({
               </Stack>
             )}
           </Box>
-          <IconButton onClick={onClose}>
+          <IconButton aria-label="Close trace detail drawer" onClick={onClose}>
             <Close />
           </IconButton>
         </Box>
 
         {loadingTraceDetail ? (
           <ViewLoadingState message="Loading trace waterfall..." minHeight="100%" />
+        ) : traceDetailError ? (
+          <Box sx={{ p: 3 }}>
+            <Alert severity="error">
+              Failed to load trace {selectedTraceId}: {traceDetailError.message}
+            </Alert>
+          </Box>
         ) : !activeTraceDetail || spans.length === 0 ? (
           <Box sx={{ p: 3 }}>
             <Alert severity="info">
@@ -348,6 +351,7 @@ export function TraceDetailDrawer({
                   placeholder="Find span, operation, or tag..."
                   value={spanSearch}
                   onChange={(e) => setSpanSearch(e.target.value)}
+                  inputProps={{ 'aria-label': 'Find span, operation, or tag' }}
                   InputProps={{
                     startAdornment: (
                       <InputAdornment position="start">
@@ -436,7 +440,7 @@ export function TraceDetailDrawer({
                     const leftPct = Math.min(98.5, (span.relativeStartUs / totalUs) * 100);
                     const widthPct = Math.max(1.2, Math.min(100 - leftPct, (span.durationUs / totalUs) * 100));
                     const isSelected = selectedSpan?.spanId === span.spanId;
-                    const color = span.hasError ? '#EF4444' : serviceColor(span.serviceName);
+                    const color = span.hasError ? muiTheme.palette.error.main : serviceColor(span.serviceName);
                     const childCount = childrenCountById.get(span.spanId) ?? 0;
                     const isCollapsed = collapsedSpanIds.has(span.spanId);
 
@@ -471,6 +475,11 @@ export function TraceDetailDrawer({
                           {!hasActiveFilter && childCount > 0 ? (
                             <IconButton
                               size="small"
+                              aria-label={
+                                isCollapsed
+                                  ? `Expand span ${span.operationName}`
+                                  : `Collapse span ${span.operationName}`
+                              }
                               onClick={(e) => {
                                 e.stopPropagation();
                                 toggleCollapse(span.spanId);
@@ -490,7 +499,7 @@ export function TraceDetailDrawer({
                           <Typography variant="caption" fontWeight={700} noWrap sx={{ flexShrink: 0, maxWidth: 110 }}>
                             {span.serviceName}
                           </Typography>
-                          <Tooltip title={span.operationName}>
+                          <Tooltip describeChild title={span.operationName}>
                             <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0, flex: 1 }}>
                               {span.operationName}
                             </Typography>
@@ -532,6 +541,7 @@ export function TraceDetailDrawer({
                             title={`${span.serviceName} · ${span.operationName} (${formatDurationUs(span.durationUs)}, offset +${formatDurationUs(span.relativeStartUs)})`}
                           >
                             <Box
+                              role="img"
                               sx={{
                                 position: 'absolute',
                                 left: `${leftPct}%`,
@@ -665,35 +675,7 @@ export function TraceDetailDrawer({
                     )}
 
                     {inspectorTab === 'json' && (
-                      <Box>
-                        <Stack direction="row" justifyContent="flex-end" sx={{ mb: 1 }}>
-                          <Button
-                            size="small"
-                            variant="outlined"
-                            startIcon={copiedJson ? <Check fontSize="small" /> : <ContentCopy fontSize="small" />}
-                            onClick={handleCopyJson}
-                          >
-                            {copiedJson ? 'Copied JSON' : 'Copy JSON'}
-                          </Button>
-                        </Stack>
-                        <Box
-                          component="pre"
-                          sx={{
-                            m: 0,
-                            p: 1.5,
-                            borderRadius: 1,
-                            bgcolor: muiTheme.palette.surface.bgSubtle,
-                            border: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
-                            fontFamily: 'monospace',
-                            fontSize: 11,
-                            overflowX: 'auto',
-                            whiteSpace: 'pre-wrap',
-                            wordBreak: 'break-word',
-                          }}
-                        >
-                          {JSON.stringify(selectedSpan, null, 2)}
-                        </Box>
-                      </Box>
+                      <JsonViewer value={selectedSpan} title="Span Raw JSON" maxHeight="100%" />
                     )}
                   </Box>
                 </>

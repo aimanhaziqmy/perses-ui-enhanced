@@ -10,14 +10,18 @@ import { toWebpackEsmModule } from './federation-chunk';
 
 export { toWebpackEsmModule };
 
-export function registerPersesHostModules(): void {
-  // Register host singletons for Perses remote Module Federation plugins (v0.55.1 pattern)
-  registerHostSharedModules({
+export function getPersesHostSharedModules() {
+  return {
     '@perses-dev/spec': toWebpackEsmModule(PersesSpec),
     '@perses-dev/client': toWebpackEsmModule(PersesClient),
     '@perses-dev/components': toWebpackEsmModule(PersesComponents),
     '@perses-dev/plugin-system': toWebpackEsmModule(PersesPluginSystem),
     '@perses-dev/explore': toWebpackEsmModule(PersesExplore),
     '@perses-dev/dashboards': toWebpackEsmModule(PersesDashboards),
-  });
+  };
+}
+
+export function registerPersesHostModules(): void {
+  // Register host singletons for Perses remote Module Federation plugins (v0.55.1 pattern)
+  registerHostSharedModules(getPersesHostSharedModules());
 }

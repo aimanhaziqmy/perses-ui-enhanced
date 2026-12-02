@@ -13,11 +13,22 @@ export interface SurfacePalette {
   tableHeaderBg: string;
 }
 
+export interface ThresholdPalette {
+  unknown: string;
+  low: string;
+  moderate: string;
+  healthy: string;
+  warning: string;
+  critical: string;
+}
+
 declare module '@mui/material/styles' {
   interface Palette {
     surface: SurfacePalette;
+    thresholds: ThresholdPalette;
   }
   interface PaletteOptions {
     surface?: SurfacePalette;
+    thresholds?: ThresholdPalette;
   }
 }

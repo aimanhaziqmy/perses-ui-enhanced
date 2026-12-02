@@ -26,16 +26,12 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 
 import type { HistogramGroupBy, LogLevel, VictoriaLogGroupHitBucket, VictoriaLogHitBucket } from '@/lib/api/logs';
 import { ALL_LOG_LEVELS, formatBucketTimeLabel, resolveHistogramGroupField } from '@/lib/api/logs';
+import { CATEGORICAL_CHART_PALETTE } from '@/theme/persesTheme';
+import { LEVEL_META } from './logsExplorerHelpers';
 
 echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer]);
 
-export const LOG_LEVEL_META: Record<LogLevel, { label: string; short: string; color: string }> = {
-  error: { label: 'Error', short: 'ERR', color: '#EF4444' },
-  warning: { label: 'Warning', short: 'WARN', color: '#F59E0B' },
-  info: { label: 'Info', short: 'INFO', color: '#3B82F6' },
-  debug: { label: 'Debug', short: 'DBG', color: '#8B5CF6' },
-  other: { label: 'Other', short: 'OTHER', color: '#64748B' },
-};
+export const LOG_LEVEL_META = LEVEL_META;
 
 const STACKED_LEVELS: LogLevel[] = ['error', 'warning', 'info', 'debug', 'other'];
 
@@ -87,18 +83,7 @@ function formatStreamLabel(raw: string): string {
   return entries.length > 0 ? entries.map(([k, v]) => `${k}=${v}`).join(', ') : raw;
 }
 
-const GROUP_PALETTE = [
-  '#38BDF8',
-  '#34D399',
-  '#FBBF24',
-  '#A78BFA',
-  '#FB7185',
-  '#2DD4BF',
-  '#F97316',
-  '#60A5FA',
-  '#EC4899',
-  '#94A3B8',
-];
+const GROUP_PALETTE = CATEGORICAL_CHART_PALETTE;
 
 export interface LogsHistogramChartProps {
   buckets: VictoriaLogHitBucket[];
@@ -233,7 +218,7 @@ export function LogsHistogramChart({
                   const rawName = p.seriesName ?? 'other';
                   const displayName = resolvedGroupField === '_stream' ? formatStreamLabel(rawName) : rawName;
                   return `<div style="display:flex;justify-content:space-between;gap:14px;align-items:flex-start;line-height:1.5;">
-                    <span style="max-width:420px;overflow-wrap:anywhere;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${p.color ?? '#94A3B8'};margin-right:6px;"></span>${escapeHtml(displayName)}</span>
+                    <span style="max-width:420px;overflow-wrap:anywhere;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${p.color ?? theme.palette.text.secondary};margin-right:6px;"></span>${escapeHtml(displayName)}</span>
                     <span style="font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;">${Number(p.value ?? 0).toLocaleString()}</span>
                   </div>`;
                 })

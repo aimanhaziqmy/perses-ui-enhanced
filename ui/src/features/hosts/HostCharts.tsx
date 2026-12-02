@@ -1,10 +1,14 @@
 import { Box, Card, CardContent, Stack, Typography } from '@mui/material';
+import { useTheme } from '@mui/material/styles';
 import { EChart, useChartsTheme } from '@perses-dev/components';
 import { PieChart } from 'echarts/charts';
 import { TooltipComponent } from 'echarts/components';
 import * as echarts from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
 import { useMemo } from 'react';
+
+import { getThresholdTokens } from '@/theme/persesTheme';
+import type { ThresholdPalette } from '@/theme/surface';
 
 echarts.use([PieChart, TooltipComponent, CanvasRenderer]);
 
@@ -14,7 +18,10 @@ export interface HistogramBucket {
   color: string;
 }
 
-export function buildUsageHistogram(values: Array<number | null>): HistogramBucket[] {
+export function buildUsageHistogram(
+  values: Array<number | null>,
+  thresholds: ThresholdPalette = getThresholdTokens('light'),
+): HistogramBucket[] {
   const counts = [0, 0, 0, 0, 0, 0];
   for (const v of values) {
     if (v === null || !Number.isFinite(v)) {
@@ -32,12 +39,12 @@ export function buildUsageHistogram(values: Array<number | null>): HistogramBuck
     }
   }
   return [
-    { label: 'Unknown', count: counts[0], color: '#94A3B8' },
-    { label: '0-20%', count: counts[1], color: '#86EFAC' },
-    { label: '20-40%', count: counts[2], color: '#4ADE80' },
-    { label: '40-60%', count: counts[3], color: '#22C55E' },
-    { label: '60-80%', count: counts[4], color: '#FB923C' },
-    { label: '80%+', count: counts[5], color: '#F87171' },
+    { label: 'Unknown', count: counts[0], color: thresholds.unknown },
+    { label: '0-20%', count: counts[1], color: thresholds.low },
+    { label: '20-40%', count: counts[2], color: thresholds.moderate },
+    { label: '40-60%', count: counts[3], color: thresholds.healthy },
+    { label: '60-80%', count: counts[4], color: thresholds.warning },
+    { label: '80%+', count: counts[5], color: thresholds.critical },
   ];
 }
 
@@ -127,6 +134,7 @@ export interface VersionSlice {
 }
 
 export function VersionDistributionCard({ versionSlices }: { versionSlices: VersionSlice[] }) {
+  const theme = useTheme();
   const chartsTheme = useChartsTheme();
 
   const option = useMemo(
@@ -150,11 +158,11 @@ export function VersionDistributionCard({ versionSlices }: { versionSlices: Vers
                   value: s.count,
                   itemStyle: { color: s.color },
                 }))
-              : [{ name: 'No data', value: 1, itemStyle: { color: '#4353FF' } }],
+              : [{ name: 'No data', value: 1, itemStyle: { color: theme.palette.primary.main } }],
         },
       ],
     }),
-    [versionSlices],
+    [theme.palette.primary.main, versionSlices],
   );
 
   return (

@@ -9,6 +9,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
+import Close from 'mdi-material-ui/Close';
 import { useMemo, useState } from 'react';
 
 import { TIME_RANGES, formatCompactTs } from '../logsExplorerHelpers';
@@ -97,7 +98,7 @@ export function QueryHistoryDrawer({
             Clear history
           </Button>
           <IconButton size="small" onClick={onClose} aria-label="Close query history drawer">
-            ✕
+            <Close fontSize="small" />
           </IconButton>
         </Stack>
       </Box>

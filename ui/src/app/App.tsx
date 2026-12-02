@@ -32,7 +32,7 @@ import {
 import type { ThemeMode } from '@/theme/persesTheme';
 import { AppHeader } from './layout/Header';
 import { Sidebar } from './layout/Sidebar';
-import { navKeyFromPath } from './layout/nav';
+import { navKeyFromPath, viewKeyFromNavKey } from './layout/nav';
 import { AppRoutes, EmbedDashboardRoute } from './router/routes';
 
 export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onToggleTheme: () => void }) {
@@ -42,9 +42,9 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
   const queryClient = useQueryClient();
 
   const activeKey = navKeyFromPath(location.pathname);
+  const activeViewKey = viewKeyFromNavKey(activeKey);
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const isEmbedRoute = location.pathname.startsWith('/embed/') || searchParams.get('embed') === '1';
-  const isBareEmbed = isEmbedRoute && searchParams.get('bare') === '1';
   const shareToken = isEmbedRoute ? (searchParams.get('share') || '').trim() : '';
   const isPublicEmbed = isEmbedRoute && Boolean(shareToken);
 
@@ -163,6 +163,7 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
     isNamespaceScoped,
     selectedWorkspaceNs,
     setSelectedWorkspaceNs,
+    workspaceScopeKey,
     workspaceContext,
   } = useWorkspaceScope({
     sessionAuthenticated: sessionState === 'authenticated',
@@ -243,10 +244,8 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
             canManageUsers={capabilities.canManageUsers}
             hideClusterInfra={isNamespaceScoped}
             allowedViews={allowedViews}
-            themeMode={themeMode}
             onNavigate={handleNavigate}
             onToggleCollapse={setSidebarCollapsed}
-            onToggleTheme={onToggleTheme}
           />
         </Box>
       )}
@@ -263,10 +262,8 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
             canManageUsers={capabilities.canManageUsers}
             hideClusterInfra={isNamespaceScoped}
             allowedViews={allowedViews}
-            themeMode={themeMode}
             onNavigate={handleNavigate}
             onToggleCollapse={setSidebarCollapsed}
-            onToggleTheme={onToggleTheme}
           />
         </Drawer>
       )}
@@ -287,7 +284,7 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
           />
         )}
 
-        <Box component="main" sx={{ flex: 1, p: isEmbedRoute ? (isBareEmbed ? 0 : 1) : isFullscreen ? 1.5 : { xs: 1.5, md: 2 }, minHeight: 0 }}>
+        <Box component="main" sx={{ flex: 1, p: isEmbedRoute || isFullscreen ? 0 : { xs: 1.5, md: 2 }, minHeight: 0 }}>
           {isNamespaceScoped && !loadingWorkspaceMap && userWorkspaces.length === 0 && (
             <Alert severity="warning" sx={{ mb: 1.5 }}>
               No Kubernetes workspace namespace is assigned to account <strong>{currentUsername}</strong> yet. Metrics and
@@ -296,19 +293,21 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
           )}
           {isEmbedRoute ? (
             <EmbedDashboardRoute isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
-          ) : authEnabled && (loadingPermissions || loadingRoleViewPermissions || loadingGlobalRoleBindings) && !allowedViews.has(activeKey) ? (
+          ) : authEnabled && (loadingPermissions || loadingRoleViewPermissions || loadingGlobalRoleBindings) && !allowedViews.has(activeViewKey) ? (
             <ViewLoadingState message="Checking view permissions..." />
           ) : authEnabled && allowedViews.size === 0 ? (
             <ViewForbiddenState
               description="No sidebar views are permitted for your role. Contact your site administrator."
               onBack={handleLogout}
+              backLabel="Sign Out"
             />
-          ) : authEnabled && !allowedViews.has(activeKey) ? (
+          ) : authEnabled && !allowedViews.has(activeViewKey) ? (
             <Navigate to={defaultAllowedPath} replace />
           ) : (
             <AppRoutes
               isFullscreen={isFullscreen}
               onToggleFullscreen={toggleFullscreen}
+              workspaceScopeKey={workspaceScopeKey}
               workspaceContext={workspaceContext}
               logsInitialQuery={logsInitialQuery}
               isNamespaceScoped={isNamespaceScoped}

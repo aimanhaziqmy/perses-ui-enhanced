@@ -238,6 +238,18 @@ function otlpAttrsToTags(attrs?: RawOtlpAttr[]): TraceTag[] {
     });
 }
 
+function nanoToUs(val?: string | number): number {
+  if (val === undefined || val === null || val === '') return 0;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (/^\d+$/.test(trimmed)) {
+      return Number(BigInt(trimmed) / 1000n);
+    }
+  }
+  const num = Number(val);
+  return Number.isFinite(num) ? Math.floor(num / 1000) : 0;
+}
+
 export function normalizeOtlpResourceSpans(resourceSpans: RawOtlpResourceSpans[]): TraceDetail[] {
   const byTrace = new Map<string, { spans: TraceSpan[]; minStartUs: number; maxEndUs: number }>();
 
@@ -249,8 +261,8 @@ export function normalizeOtlpResourceSpans(resourceSpans: RawOtlpResourceSpans[]
       for (const s of ss.spans ?? []) {
         const traceId = String(s.traceId ?? '');
         if (!traceId) continue;
-        const startUs = Math.floor(Number(s.startTimeUnixNano ?? 0) / 1000);
-        const endUs = Math.floor(Number(s.endTimeUnixNano ?? 0) / 1000);
+        const startUs = nanoToUs(s.startTimeUnixNano);
+        const endUs = nanoToUs(s.endTimeUnixNano);
         const durUs = Math.max(0, endUs - startUs);
         const tags = otlpAttrsToTags(s.attributes);
         const statusCode = s.status?.code;
@@ -381,6 +393,77 @@ export function buildJaegerV3SearchParams(params: {
   return qs;
 }
 
+function escapeRegexLiteral(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function escapeTempoTagValue(val: string): string {
+  return val.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function buildTempoNamespaceTraceQL(namespaces: string[]): string {
+  if (namespaces.length === 1) {
+    return `{k8s.namespace.name="${escapeTempoTagValue(namespaces[0])}"}`;
+  }
+  const pattern = namespaces.map(escapeRegexLiteral).join('|');
+  return `{k8s.namespace.name=~"^(${pattern})$"}`;
+}
+
+export function parseUserTraceTags(rawTags?: string): TraceTag[] {
+  const trimmed = rawTags?.trim();
+  if (!trimmed) return [];
+  const tokens: string[] = [];
+  let current = '';
+  let quote: string | null = null;
+  let escaped = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current) tokens.push(current);
+
+  const out: TraceTag[] = [];
+  for (const tok of tokens) {
+    const idx = tok.indexOf('=');
+    if (idx <= 0) continue;
+    const key = tok.slice(0, idx).trim();
+    let val = tok.slice(idx + 1).trim();
+    if (!key) continue;
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1).replace(/\\(.)/g, '$1');
+    }
+    out.push({ key, value: val });
+  }
+  return out;
+}
+
 async function fetchJaegerServicesForNs(basePath: string, ns?: string): Promise<string[]> {
   const qs = ns ? `?namespace=${encodeURIComponent(ns)}` : '';
   const res = await persesFetchFn(`${basePath}/api/services${qs}`, { credentials: 'include' });
@@ -397,6 +480,13 @@ async function fetchJaegerServicesForNs(basePath: string, ns?: string): Promise<
   return (payload.data ?? []).filter(Boolean);
 }
 
+function extractTempoTagValues(payload: { tagValues?: Array<string | { value?: string }> }): string[] {
+  const names = (payload.tagValues ?? [])
+    .map((entry) => (typeof entry === 'string' ? entry : entry?.value ?? ''))
+    .filter(Boolean);
+  return Array.from(new Set(names)).sort();
+}
+
 export async function fetchTraceServices(target: DatasourceTarget): Promise<string[]> {
   const enforcedNs = getEnforcedNamespaces();
   if (enforcedNs && enforcedNs.length === 1 && enforcedNs[0] === NO_WORKSPACE_SENTINEL) {
@@ -404,11 +494,26 @@ export async function fetchTraceServices(target: DatasourceTarget): Promise<stri
   }
   const basePath = toProxyBasePath(target);
   if (target.pluginKind === 'TempoDatasource') {
-    const res = await persesFetchFn(`${basePath}/api/search/tag/service.name/values`, { credentials: 'include' });
+    const qs =
+      enforcedNs && enforcedNs.length > 0
+        ? `?q=${encodeURIComponent(buildTempoNamespaceTraceQL(enforcedNs))}`
+        : '';
+    const res = await persesFetchFn(`${basePath}/api/search/tag/service.name/values${qs}`, {
+      credentials: 'include',
+    });
     if (res.status === 401) throw new UnauthorizedError('Session expired while loading trace services');
+    if (res.status === 404) {
+      const v2Res = await persesFetchFn(`${basePath}/api/v2/search/tag/service.name/values${qs}`, {
+        credentials: 'include',
+      });
+      if (v2Res.status === 401) throw new UnauthorizedError('Session expired while loading trace services');
+      if (!v2Res.ok) throw new Error(`Tempo v2 services HTTP ${v2Res.status}: ${await v2Res.text()}`);
+      const v2Payload = (await v2Res.json()) as { tagValues?: Array<string | { value?: string }> };
+      return extractTempoTagValues(v2Payload);
+    }
     if (!res.ok) throw new Error(`Tempo services HTTP ${res.status}: ${await res.text()}`);
-    const payload = (await res.json()) as { tagValues?: string[] };
-    return (payload.tagValues ?? []).filter(Boolean).sort();
+    const payload = (await res.json()) as { tagValues?: Array<string | { value?: string }> };
+    return extractTempoTagValues(payload);
   }
   if (enforcedNs && enforcedNs.length > 1) {
     const perNs = await Promise.all(enforcedNs.map((ns) => fetchJaegerServicesForNs(basePath, ns)));
@@ -471,10 +576,16 @@ async function searchTracesSingleScope(
     if (scopedParams.minDuration?.trim()) qs.set('minDuration', scopedParams.minDuration.trim());
     if (scopedParams.maxDuration?.trim()) qs.set('maxDuration', scopedParams.maxDuration.trim());
     const tempoTags: string[] = [];
-    if (scopedParams.service) tempoTags.push(`service.name="${scopedParams.service}"`);
+    if (scopedParams.service) {
+      tempoTags.push(`service.name="${escapeTempoTagValue(scopedParams.service)}"`);
+    }
+    for (const tag of parseUserTraceTags(params.tags)) {
+      if (scopedNs && tag.key === 'k8s.namespace.name') continue;
+      if (scopedParams.service && tag.key === 'service.name') continue;
+      tempoTags.push(`${tag.key}="${escapeTempoTagValue(tag.value)}"`);
+    }
     if (scopedNs) {
-      const escaped = scopedNs.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-      tempoTags.push(`k8s.namespace.name="${escaped}"`);
+      tempoTags.push(`k8s.namespace.name="${escapeTempoTagValue(scopedNs)}"`);
     }
     if (tempoTags.length > 0) qs.set('tags', tempoTags.join(' '));
     const res = await persesFetchFn(`${basePath}/api/search?${qs.toString()}`, { credentials: 'include' });
@@ -493,7 +604,7 @@ async function searchTracesSingleScope(
       traceId: String(t.traceID ?? ''),
       rootService: String(t.rootServiceName ?? 'unknown'),
       rootOperation: String(t.rootTraceName ?? 'unknown'),
-      startTimeUs: Math.floor(Number(t.startTimeUnixNano ?? 0) / 1000),
+      startTimeUs: nanoToUs(t.startTimeUnixNano),
       durationUs: Math.max(0, Number(t.durationMs ?? 0) * 1000),
       spanCount: 1,
       errorCount: 0,
@@ -561,10 +672,23 @@ export async function fetchTraceById(target: DatasourceTarget, traceId: string):
   });
   if (res.status === 401) throw new UnauthorizedError('Session expired while loading trace detail');
   if (res.status === 404) {
+    if (target.pluginKind === 'TempoDatasource') {
+      throw new Error(`Trace "${traceId}" not found.`);
+    }
     const v3Res = await persesFetchFn(`${basePath}/api/v3/traces/${encodeURIComponent(traceId)}`, {
       credentials: 'include',
     });
     if (v3Res.status === 401) throw new UnauthorizedError('Session expired while loading trace detail');
+    if (v3Res.status === 404) {
+      throw new Error(`Trace "${traceId}" not found.`);
+    }
+    if (v3Res.status === 400) {
+      const v3Body = await v3Res.text();
+      if (v3Body.toLowerCase().includes('unsupported path')) {
+        throw new Error(`Trace "${traceId}" not found.`);
+      }
+      throw new Error(`Jaeger v3 trace fetch HTTP 400: ${v3Body}`);
+    }
     if (!v3Res.ok) throw new Error(`Jaeger v3 trace fetch HTTP ${v3Res.status}: ${await v3Res.text()}`);
     const traces = parseJaegerV3TracesResponse(await v3Res.text());
     const firstV3 = traces[0];
@@ -577,12 +701,25 @@ export async function fetchTraceById(target: DatasourceTarget, traceId: string):
     return firstV3;
   }
   if (!res.ok) throw new Error(`Trace fetch HTTP ${res.status}: ${await res.text()}`);
-  const payload = (await res.json()) as { data?: RawJaegerTrace[] };
-  const first = payload.data?.[0];
-  if (!first) {
+  const payload = (await res.json()) as {
+    data?: RawJaegerTrace[];
+    batches?: RawOtlpResourceSpans[];
+    resourceSpans?: RawOtlpResourceSpans[];
+    trace?: { resourceSpans?: RawOtlpResourceSpans[] };
+  };
+  let normalized: TraceDetail | undefined;
+  if (Array.isArray(payload.batches)) {
+    normalized = normalizeOtlpResourceSpans(payload.batches)[0];
+  } else if (Array.isArray(payload.resourceSpans)) {
+    normalized = normalizeOtlpResourceSpans(payload.resourceSpans)[0];
+  } else if (Array.isArray(payload.trace?.resourceSpans)) {
+    normalized = normalizeOtlpResourceSpans(payload.trace.resourceSpans)[0];
+  } else if (payload.data?.[0]) {
+    normalized = normalizeJaegerTrace(payload.data[0]);
+  }
+  if (!normalized) {
     throw new Error(`Trace "${traceId}" not found.`);
   }
-  const normalized = normalizeJaegerTrace(first);
   if (enforcedNs && !traceMatchesNamespaces(normalized, enforcedNs)) {
     throw new Error(`Trace "${traceId}" is outside your workspace namespace scope.`);
   }

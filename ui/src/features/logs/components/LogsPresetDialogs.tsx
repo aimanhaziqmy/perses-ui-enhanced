@@ -262,6 +262,7 @@ export function LogsPresetDialogs({
                   <TableCell align="right">
                     <IconButton
                       size="small"
+                      aria-label={`Edit preset ${preset.label}`}
                       onClick={() => {
                         onCloseManagePresets();
                         onEditPreset(preset);
@@ -274,6 +275,7 @@ export function LogsPresetDialogs({
                         <IconButton
                           size="small"
                           color="error"
+                          aria-label={`Delete preset ${preset.label}`}
                           disabled={presets.length <= 1}
                           onClick={() => onDeletePreset(preset)}
                         >

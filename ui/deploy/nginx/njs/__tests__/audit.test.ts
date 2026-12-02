@@ -289,4 +289,290 @@ describe('nginx njs gateway enforcement (audit.js)', () => {
     await proxyWithTenantScope(wildcardProxy.req);
     expect(wildcardProxy.getRedirect()).toBe('/_perses_upstream/proxy/globaldatasources/vm/api/v1/query?query=up');
   });
+
+  it('scopes Jaeger and Tempo trace endpoints for single and multi-workspace users without duplicate namespace tags', async () => {
+    // 1. Jaeger v2 single-workspace overwrites disallowed/missing k8s.namespace.name
+    const j2Single = rewriteProxyTarget(
+      '/proxy/globaldatasources/jaeger/api/traces?service=api&tags=' +
+        encodeURIComponent(JSON.stringify({ 'http.method': 'GET', 'k8s.namespace.name': 'kube-system' })),
+      'GET',
+      '',
+      ['team-a'],
+    );
+    const j2SingleParams = new URL(j2Single.uri, 'http://localhost').searchParams;
+    expect(JSON.parse(j2SingleParams.get('tags') || '{}')).toEqual({
+      'http.method': 'GET',
+      'k8s.namespace.name': 'team-a',
+    });
+
+    // 2. Jaeger v2 multi-workspace preserves allowed client namespace and fails closed otherwise
+    const j2MultiAllowed = rewriteProxyTarget(
+      '/proxy/globaldatasources/jaeger/api/traces?tags=' +
+        encodeURIComponent(JSON.stringify({ 'k8s.namespace.name': 'team-b' })),
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(JSON.parse(new URL(j2MultiAllowed.uri, 'http://localhost').searchParams.get('tags') || '{}')).toEqual({
+      'k8s.namespace.name': 'team-b',
+    });
+
+    const j2MultiMissing = rewriteProxyTarget(
+      '/proxy/globaldatasources/jaeger/api/traces?service=api',
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(JSON.parse(new URL(j2MultiMissing.uri, 'http://localhost').searchParams.get('tags') || '{}')).toEqual({
+      'k8s.namespace.name': 'team-a',
+    });
+
+    const j2MultiSpoofed = rewriteProxyTarget(
+      '/proxy/globaldatasources/jaeger/api/traces?tags=' +
+        encodeURIComponent(JSON.stringify({ 'k8s.namespace.name': 'kube-system' })),
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(JSON.parse(new URL(j2MultiSpoofed.uri, 'http://localhost').searchParams.get('tags') || '{}')).toEqual({
+      'k8s.namespace.name': 'team-a',
+    });
+
+    // 3. Jaeger v3 multi-workspace
+    const j3MultiAllowed = rewriteProxyTarget(
+      '/proxy/globaldatasources/jaeger/api/v3/traces?query.attributes%5Bk8s.namespace.name%5D=team-b',
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(new URL(j3MultiAllowed.uri, 'http://localhost').searchParams.get('query.attributes[k8s.namespace.name]')).toBe(
+      'team-b',
+    );
+
+    const j3MultiMissing = rewriteProxyTarget(
+      '/proxy/globaldatasources/jaeger/api/v3/traces?query.service_name=api',
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(new URL(j3MultiMissing.uri, 'http://localhost').searchParams.get('query.attributes[k8s.namespace.name]')).toBe(
+      'team-a',
+    );
+
+    // 4. Jaeger /api/services and /api/v3/services single & multi-workspace
+    const svcMultiAllowed = rewriteProxyTarget(
+      '/proxy/globaldatasources/jaeger/api/services?namespace=team-b',
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(new URL(svcMultiAllowed.uri, 'http://localhost').searchParams.get('namespace')).toBe('team-b');
+
+    const svcMultiMissing = rewriteProxyTarget(
+      '/proxy/globaldatasources/jaeger/api/v3/services',
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(new URL(svcMultiMissing.uri, 'http://localhost').searchParams.get('namespace')).toBe('team-a');
+
+    // 5. Tempo /api/search single-workspace: appends once and avoids duplicate k8s.namespace.name
+    const tempoSingleNew = rewriteProxyTarget(
+      '/proxy/globaldatasources/tempo/api/search?tags=' + encodeURIComponent('service.name="api"'),
+      'GET',
+      '',
+      ['team-a'],
+    );
+    expect(new URL(tempoSingleNew.uri, 'http://localhost').searchParams.get('tags')).toBe(
+      'service.name="api" k8s.namespace.name="team-a"',
+    );
+
+    const tempoSingleDedup = rewriteProxyTarget(
+      '/proxy/globaldatasources/tempo/api/search?tags=' +
+        encodeURIComponent('service.name="api" k8s.namespace.name="team-a"'),
+      'GET',
+      '',
+      ['team-a'],
+    );
+    expect(new URL(tempoSingleDedup.uri, 'http://localhost').searchParams.get('tags')).toBe(
+      'service.name="api" k8s.namespace.name="team-a"',
+    );
+
+    const tempoSingleOverwrite = rewriteProxyTarget(
+      '/proxy/globaldatasources/tempo/api/search?tags=' +
+        encodeURIComponent('service.name="api" k8s.namespace.name="kube-system"'),
+      'GET',
+      '',
+      ['team-a'],
+    );
+    expect(new URL(tempoSingleOverwrite.uri, 'http://localhost').searchParams.get('tags')).toBe(
+      'service.name="api" k8s.namespace.name="team-a"',
+    );
+
+    // 6. Tempo /api/search multi-workspace: preserves allowed subset in `tags` without duplication,
+    //    or promotes unscoped `tags` to TraceQL `q` with regex matcher
+    const tempoMultiSubset = rewriteProxyTarget(
+      '/proxy/globaldatasources/tempo/api/search?tags=' +
+        encodeURIComponent('service.name="api" k8s.namespace.name="team-b"'),
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    const tempoMultiSubsetUrl = new URL(tempoMultiSubset.uri, 'http://localhost');
+    expect(tempoMultiSubsetUrl.searchParams.get('tags')).toBe('service.name="api" k8s.namespace.name="team-b"');
+    expect(tempoMultiSubsetUrl.searchParams.has('q')).toBe(false);
+
+    const tempoMultiPromote = rewriteProxyTarget(
+      '/proxy/globaldatasources/tempo/api/search?tags=' + encodeURIComponent('service.name="api" error=true'),
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    const tempoMultiPromoteUrl = new URL(tempoMultiPromote.uri, 'http://localhost');
+    expect(tempoMultiPromoteUrl.searchParams.has('tags')).toBe(false);
+    expect(tempoMultiPromoteUrl.searchParams.get('q')).toBe(
+      '{service.name="api" && error=true && k8s.namespace.name=~"^(team-a|team-b)$"}',
+    );
+
+    // 7. Tempo /api/search TraceQL `q`: regex injection + deduplication + OR-bypass defense
+    const tempoQMulti = rewriteProxyTarget(
+      '/proxy/globaldatasources/tempo/api/search?q=' + encodeURIComponent('{service.name="api"}'),
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(new URL(tempoQMulti.uri, 'http://localhost').searchParams.get('q')).toBe(
+      '{service.name="api" && k8s.namespace.name=~"^(team-a|team-b)$"}',
+    );
+
+    const tempoQDedup = rewriteProxyTarget(
+      '/proxy/globaldatasources/tempo/api/search?q=' +
+        encodeURIComponent('{service.name="api" && k8s.namespace.name="team-b"}'),
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(new URL(tempoQDedup.uri, 'http://localhost').searchParams.get('q')).toBe(
+      '{service.name="api" && k8s.namespace.name="team-b"}',
+    );
+
+    const tempoQOrBypass = rewriteProxyTarget(
+      '/proxy/globaldatasources/tempo/api/search?q=' +
+        encodeURIComponent('{k8s.namespace.name="team-a" || k8s.namespace.name="kube-system"}'),
+      'GET',
+      '',
+      ['team-a'],
+    );
+    expect(new URL(tempoQOrBypass.uri, 'http://localhost').searchParams.get('q')).toBe(
+      '{(k8s.namespace.name="team-a" || k8s.namespace.name="kube-system") && k8s.namespace.name="team-a"}',
+    );
+
+    const tempoQNegationBypass = rewriteProxyTarget(
+      '/proxy/globaldatasources/tempo/api/search?q=' +
+        encodeURIComponent('{ !( k8s.namespace.name="team-a" ) }'),
+      'GET',
+      '',
+      ['team-a'],
+    );
+    expect(new URL(tempoQNegationBypass.uri, 'http://localhost').searchParams.get('q')).toBe(
+      '{(!( k8s.namespace.name="team-a" )) && k8s.namespace.name="team-a"}',
+    );
+
+    const tempoQParenthesizedExact = rewriteProxyTarget(
+      '/proxy/globaldatasources/tempo/api/search?q=' +
+        encodeURIComponent('{(k8s.namespace.name=~"^(team-a|team-b)$") && status=error}'),
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(new URL(tempoQParenthesizedExact.uri, 'http://localhost').searchParams.get('q')).toBe(
+      '{(k8s.namespace.name=~"^(team-a|team-b)$") && status=error}',
+    );
+
+    // Duplicate query-param array smuggling on Tempo tags, Jaeger v3, and /api/services
+    const tempoSmuggledTags = rewriteProxyTarget(
+      '/proxy/globaldatasources/tempo/api/search?tags=' +
+        encodeURIComponent('k8s.namespace.name="team-a"') +
+        '&tags=' +
+        encodeURIComponent('k8s.namespace.name="kube-system"'),
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    const tempoSmuggledUrl = new URL(tempoSmuggledTags.uri, 'http://localhost');
+    expect(tempoSmuggledUrl.searchParams.has('tags')).toBe(false);
+    expect(tempoSmuggledUrl.searchParams.get('q')).toBe('{k8s.namespace.name=~"^(team-a|team-b)$"}');
+
+    const svcSmuggledNs = rewriteProxyTarget(
+      '/proxy/globaldatasources/jaeger/api/services?namespace=team-a&namespace=kube-system',
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(new URL(svcSmuggledNs.uri, 'http://localhost').searchParams.getAll('namespace')).toEqual(['team-a']);
+
+    const j3SmuggledNs = rewriteProxyTarget(
+      '/proxy/globaldatasources/jaeger/api/v3/traces?query.attributes%5Bk8s.namespace.name%5D=team-b&query.attributes%5Bk8s.namespace.name%5D=kube-system',
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(
+      new URL(j3SmuggledNs.uri, 'http://localhost').searchParams.getAll('query.attributes[k8s.namespace.name]'),
+    ).toEqual(['team-b']);
+
+    // 8. Tempo /api/search/tag/service.name/values scoping
+    const tempoTagVals = rewriteProxyTarget(
+      '/proxy/globaldatasources/tempo/api/search/tag/service.name/values',
+      'GET',
+      '',
+      ['team-a', 'team-b'],
+    );
+    expect(new URL(tempoTagVals.uri, 'http://localhost').searchParams.get('q')).toBe(
+      '{k8s.namespace.name=~"^(team-a|team-b)$"}',
+    );
+
+    // 9. Unassigned user (no workspace) is blocked with 403 on trace-by-id & operations
+    let blockedStatus: number | null = null;
+    await proxyWithTenantScope({
+      method: 'GET',
+      variables: {
+        trusted_proxy: '0',
+        request_uri: '/proxy/globaldatasources/jaeger/api/traces/abc123',
+      },
+      headersIn: { Cookie: '', 'X-Perses-Share-Token': 'tok-empty' },
+      headersOut: {},
+      requestText: '',
+      subrequest: async (path: string) => {
+        if (path.includes('role_view_permissions_config')) {
+          return {
+            status: 200,
+            responseText: JSON.stringify({
+              kind: 'GlobalVariable',
+              spec: { kind: 'TextVariable', spec: { value: JSON.stringify({ roles: { guest: ['dashboards'] } }) } },
+            }),
+          };
+        }
+        return {
+          status: 200,
+          responseText: JSON.stringify({
+            kind: 'GlobalVariable',
+            spec: {
+              kind: 'TextVariable',
+              spec: {
+                value: JSON.stringify({
+                  shares: [{ token: 'tok-empty', project: 'p', dashboard: 'd', allowedNamespaces: [], enabled: true }],
+                }),
+              },
+            },
+          }),
+        };
+      },
+      return: (status: number) => {
+        blockedStatus = status;
+      },
+      internalRedirect: () => {},
+    });
+    expect(blockedStatus).toBe(403);
+  });
 });

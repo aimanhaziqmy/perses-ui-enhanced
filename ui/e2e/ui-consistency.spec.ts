@@ -1,0 +1,1184 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+
+interface RouteExpectation {
+  path: string;
+  title: string;
+}
+
+const ALL_ROUTES: RouteExpectation[] = [
+  { path: '/dashboards', title: 'Dashboards' },
+  { path: '/explore', title: 'Metrics Explorer' },
+  { path: '/explore/logs', title: 'Logs Explorer' },
+  { path: '/explore/traces', title: 'Traces Explorer' },
+  { path: '/alerts', title: 'Alert Rules' },
+  { path: '/alerts/backend', title: 'Backend Rules & Alerts' },
+  { path: '/events', title: 'Cluster Events' },
+  { path: '/hosts', title: 'Hosts' },
+  { path: '/datasources', title: 'Data Sources' },
+  { path: '/secrets', title: 'Secrets' },
+  { path: '/variables', title: 'Variables' },
+  { path: '/users', title: 'Users' },
+  { path: '/roles', title: 'Roles & Permissions' },
+  { path: '/settings', title: 'Site Settings' },
+  { path: '/about', title: 'About' },
+];
+
+const VIEWPORTS = [
+  { name: 'desktop', width: 1440, height: 900 },
+  { name: 'mobile', width: 390, height: 844 },
+] as const;
+
+const THEMES = ['light', 'dark'] as const;
+
+const SAMPLE_TRACE_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+
+async function installApiMocks(
+  page: Page,
+  options: {
+    username?: string;
+    themeMode?: 'light' | 'dark';
+    workspaceScoped?: boolean;
+    mockExplorePlugins?: boolean;
+  } = {},
+): Promise<void> {
+  const username = options.username ?? 'admin';
+  const themeMode = options.themeMode ?? 'light';
+  const workspaceScoped = options.workspaceScoped ?? false;
+  const mockExplorePlugins = options.mockExplorePlugins ?? false;
+
+  await page.addInitScript(
+    ({ user, theme }) => {
+      window.sessionStorage.setItem('perses-current-user', user);
+      window.localStorage.setItem('perses-theme-mode', theme);
+    },
+    { user: username, theme: themeMode },
+  );
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const nowIso = new Date().toISOString();
+  const prevIso = new Date(Date.now() - 5 * 60_000).toISOString();
+  const prev2Iso = new Date(Date.now() - 10 * 60_000).toISOString();
+
+  const logEntries = [
+    {
+      _time: nowIso,
+      _msg: 'Payment gateway timeout while committing checkout transaction',
+      _stream: '{kubernetes.pod_namespace="payments-prod",kubernetes.container_name="checkout-api"}',
+      level: 'error',
+      'kubernetes.pod_namespace': 'payments-prod',
+      'kubernetes.container_name': 'checkout-api',
+      'service.name': 'checkout-api',
+      trace_id: SAMPLE_TRACE_ID,
+    },
+    {
+      _time: prevIso,
+      _msg: 'Retrying upstream authorization token refresh',
+      _stream: '{kubernetes.pod_namespace="payments-prod",kubernetes.container_name="payment-worker"}',
+      level: 'warn',
+      'kubernetes.pod_namespace': 'payments-prod',
+      'kubernetes.container_name': 'payment-worker',
+      'service.name': 'payment-worker',
+    },
+    {
+      _time: prev2Iso,
+      _msg: 'Order settlement batch completed successfully',
+      _stream: '{kubernetes.pod_namespace="orders-prod",kubernetes.container_name="orders-svc"}',
+      level: 'info',
+      'kubernetes.pod_namespace': 'orders-prod',
+      'kubernetes.container_name': 'orders-svc',
+      'service.name': 'orders-svc',
+    },
+  ];
+
+  const projects = [
+    {
+      kind: 'Project',
+      metadata: { name: 'observability', createdAt: nowIso, updatedAt: nowIso },
+      spec: { display: { name: 'Observability' } },
+    },
+    {
+      kind: 'Project',
+      metadata: { name: 'payments-prod', createdAt: nowIso, updatedAt: nowIso },
+      spec: { display: { name: 'Payments Prod' } },
+    },
+    {
+      kind: 'Project',
+      metadata: { name: 'orders-prod', createdAt: nowIso, updatedAt: nowIso },
+      spec: { display: { name: 'Orders Prod' } },
+    },
+  ];
+
+  const globalDatasources = [
+    {
+      kind: 'GlobalDatasource',
+      metadata: { name: 'prom-main', createdAt: nowIso, updatedAt: nowIso },
+      spec: {
+        default: true,
+        display: { name: 'Prometheus Main' },
+        plugin: {
+          kind: 'PrometheusDatasource',
+          spec: { proxy: { kind: 'HTTPProxy', spec: { url: 'http://prometheus:9090' } } },
+        },
+      },
+    },
+    {
+      kind: 'GlobalDatasource',
+      metadata: { name: 'vlogs-main', createdAt: nowIso, updatedAt: nowIso },
+      spec: {
+        default: true,
+        display: { name: 'VictoriaLogs Main' },
+        plugin: {
+          kind: 'VictoriaLogsDatasource',
+          spec: { proxy: { kind: 'HTTPProxy', spec: { url: 'http://victorialogs:9428' } } },
+        },
+      },
+    },
+    {
+      kind: 'GlobalDatasource',
+      metadata: { name: 'tempo-main', createdAt: nowIso, updatedAt: nowIso },
+      spec: {
+        default: true,
+        display: { name: 'Tempo Main' },
+        plugin: {
+          kind: 'TempoDatasource',
+          spec: { proxy: { kind: 'HTTPProxy', spec: { url: 'http://tempo:3200' } } },
+        },
+      },
+    },
+  ];
+
+  const dashboards = [
+    {
+      kind: 'Dashboard',
+      metadata: { name: 'cluster-overview', project: 'observability', createdAt: nowIso, updatedAt: nowIso },
+      spec: {
+        display: { name: 'Cluster Overview' },
+        duration: '1h',
+        layouts: [],
+        panels: {},
+        variables: [],
+      },
+    },
+  ];
+
+  const users = [
+    {
+      kind: 'User',
+      metadata: { name: 'admin', createdAt: nowIso, updatedAt: nowIso },
+      spec: { firstName: 'Site', lastName: 'Admin' },
+    },
+    {
+      kind: 'User',
+      metadata: { name: 'alice', createdAt: nowIso, updatedAt: nowIso },
+      spec: { firstName: 'Alice', lastName: 'Operator' },
+    },
+  ];
+
+  const globalRoles = [
+    {
+      kind: 'GlobalRole',
+      metadata: { name: 'admin', createdAt: nowIso, updatedAt: nowIso },
+      spec: { permissions: [{ actions: ['*'], scopes: ['*'] }] },
+    },
+    {
+      kind: 'GlobalRole',
+      metadata: { name: 'editor', createdAt: nowIso, updatedAt: nowIso },
+      spec: { permissions: [{ actions: ['read', 'create', 'update'], scopes: ['Dashboard', 'Folder'] }] },
+    },
+  ];
+
+  const globalRoleBindings = [
+    {
+      kind: 'GlobalRoleBinding',
+      metadata: { name: 'admin-binding', createdAt: nowIso, updatedAt: nowIso },
+      spec: { role: 'admin', subjects: [{ kind: 'User', name: 'admin' }] },
+    },
+    {
+      kind: 'GlobalRoleBinding',
+      metadata: { name: 'alice-binding', createdAt: nowIso, updatedAt: nowIso },
+      spec: { role: 'editor', subjects: [{ kind: 'User', name: 'alice' }] },
+    },
+  ];
+
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    const pathname = url.pathname;
+
+    // Only intercept API, proxy, plugin, and workspace-map calls
+    if (
+      !pathname.startsWith('/api/') &&
+      !pathname.startsWith('/proxy/') &&
+      !pathname.startsWith('/plugins') &&
+      pathname !== '/workspace-map.json'
+    ) {
+      return route.continue();
+    }
+
+    const json = (data: unknown, status = 200) =>
+      route.fulfill({
+        status,
+        contentType: 'application/json',
+        body: JSON.stringify(data),
+      });
+
+    if (pathname === '/workspace-map.json') {
+      if (workspaceScoped) {
+        return json({
+          enabled: true,
+          data: {
+            items: [
+              {
+                metadata: { name: 'payments-ws' },
+                spec: {
+                  namespace: 'payments-prod',
+                  members: [{ name: username, role: 'editor' }],
+                },
+                status: { namespaceRef: { name: 'payments-prod' } },
+              },
+              {
+                metadata: { name: 'orders-ws' },
+                spec: {
+                  namespace: 'orders-prod',
+                  members: [{ name: username, role: 'viewer' }],
+                },
+                status: { namespaceRef: { name: 'orders-prod' } },
+              },
+            ],
+          },
+        });
+      }
+      return json({ enabled: false, data: { items: [] } });
+    }
+
+    if (pathname === '/api/config') {
+      return json({
+        security: {
+          enable_auth: true,
+          readonly: false,
+          authentication: {
+            disable_sign_up: false,
+            providers: { enable_native: true, oauth: [], oidc: [] },
+          },
+        },
+        frontend: { explorer: { enable: true } },
+      });
+    }
+
+    if (pathname === '/api/auth/me') {
+      return json({ username });
+    }
+    if (pathname === '/api/auth/refresh') {
+      return json({ ok: true });
+    }
+    if (pathname === '/api/auth/logout') {
+      return json({ ok: true });
+    }
+
+    if (pathname === '/api/v1/health') {
+      return json({
+        buildTime: '2026-01-01T00:00:00Z',
+        version: '0.55.1',
+        commit: 'test-sha',
+        database: true,
+      });
+    }
+
+    if (pathname === '/api/v1/plugins') {
+      if (mockExplorePlugins) {
+        return json([
+          {
+            kind: 'PluginModule',
+            metadata: { name: 'MockProm', version: '0.1.0' },
+            spec: {
+              plugins: [
+                {
+                  kind: 'Datasource',
+                  spec: {
+                    name: 'PrometheusDatasource',
+                    display: { name: 'Prometheus Datasource' },
+                  },
+                },
+                {
+                  kind: 'Explore',
+                  spec: {
+                    name: 'PrometheusExplorer',
+                    display: { name: 'Metrics' },
+                  },
+                },
+              ],
+            },
+          },
+          {
+            kind: 'PluginModule',
+            metadata: { name: 'MockTempo', version: '0.1.0' },
+            spec: {
+              plugins: [
+                {
+                  kind: 'Explore',
+                  spec: {
+                    name: 'TempoExplorer',
+                    display: { name: 'Traces' },
+                  },
+                },
+              ],
+            },
+          },
+        ]);
+      }
+      return json([]);
+    }
+
+    if (mockExplorePlugins && pathname.startsWith('/plugins/')) {
+      const mockRemoteDefs: Record<string, { exportName: string; content: string; usesHostSdk?: boolean }> = {
+        MockProm: { exportName: 'PrometheusExplorer', content: 'Mock Prometheus Explorer Panel', usesHostSdk: true },
+        MockTempo: { exportName: 'TempoExplorer', content: 'Mock Tempo Explorer Panel' },
+      };
+      const manifestMatch = /^\/plugins\/([^~]+)~([^/]+)\/mf-manifest\.json$/.exec(pathname);
+      if (manifestMatch) {
+        const [, moduleName, version] = manifestMatch;
+        const def = mockRemoteDefs[moduleName];
+        if (def) {
+          return json({
+            id: moduleName,
+            name: moduleName,
+            metaData: {
+              name: moduleName,
+              type: 'app',
+              buildInfo: { buildVersion: version, buildName: moduleName },
+              remoteEntry: { name: 'remoteEntry.js', path: '', type: 'global' },
+              types: { path: '', name: '', zip: '', api: '' },
+              globalName: moduleName,
+              pluginVersion: version,
+              publicPath: 'auto',
+            },
+            shared: [],
+            remotes: [],
+            exposes: [
+              {
+                id: `${moduleName}:${def.exportName}`,
+                name: def.exportName,
+                path: `./${def.exportName}`,
+                assets: { js: { sync: [], async: [] }, css: { sync: [], async: [] } },
+              },
+            ],
+          });
+        }
+      }
+      const entryMatch = /^\/plugins\/([^~]+)~([^/]+)\/remoteEntry\.js$/.exec(pathname);
+      if (entryMatch) {
+        const [, moduleName] = entryMatch;
+        const def = mockRemoteDefs[moduleName];
+        if (def) {
+          const body = def.usesHostSdk
+            ? `
+              (function() {
+                var sharedScope = null;
+                async function resolveShared(name) {
+                  var entries = sharedScope && sharedScope[name];
+                  var ver = entries && Object.keys(entries)[0];
+                  var entry = ver && entries[ver];
+                  if (!entry) return null;
+                  if (typeof entry.lib === 'function') return entry.lib();
+                  if (typeof entry.get === 'function') {
+                    var factory = await entry.get();
+                    return typeof factory === 'function' ? factory() : factory;
+                  }
+                  return null;
+                }
+                window[${JSON.stringify(moduleName)}] = {
+                  init: function(scope) { sharedScope = scope; },
+                  get: function() {
+                    return async function() {
+                      var React = await resolveShared('react');
+                      var PS = await resolveShared('@perses-dev/plugin-system');
+                      return {
+                        ${def.exportName}: function() {
+                          var store = PS.useDatasourceStore();
+                          var query = PS.useListDatasourceSelectItems('PrometheusDatasource');
+                          var names = (query.data || []).flatMap(function(g) {
+                            return g.items.map(function(i) { return i.name; });
+                          }).join(', ');
+                          return React.createElement(
+                            'div',
+                            { 'data-testid': 'mock-prom-panel' },
+                            ${JSON.stringify(def.content)} + ' | scope=' + (store.project || 'global') + ' | datasources=' + names
+                          );
+                        }
+                      };
+                    };
+                  }
+                };
+              })();
+            `
+            : `window[${JSON.stringify(moduleName)}] = { init: function() {}, get: function() { return function() { return { ${def.exportName}: function() { return ${JSON.stringify(def.content)}; } }; }; } };`;
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/javascript',
+            body,
+          });
+        }
+      }
+    }
+
+    if (pathname === '/api/v1/projects') {
+      return json(projects);
+    }
+
+    if (pathname === '/api/v1/globaldatasources') {
+      return json(globalDatasources);
+    }
+
+    if (pathname === '/api/v1/globalsecrets') {
+      return json([
+        {
+          kind: 'GlobalSecret',
+          metadata: { name: 'prom-basic-auth', createdAt: nowIso, updatedAt: nowIso },
+          spec: { basicAuth: { username: 'metrics-reader', password: '***' } },
+        },
+      ]);
+    }
+
+    if (pathname === '/api/v1/globalvariables') {
+      return json([
+        {
+          kind: 'GlobalVariable',
+          metadata: { name: 'cluster_env', createdAt: nowIso, updatedAt: nowIso },
+          spec: {
+            kind: 'TextVariable',
+            spec: { name: 'cluster_env', value: 'production', constant: true },
+          },
+        },
+      ]);
+    }
+
+    if (pathname.startsWith('/api/v1/globalvariables/')) {
+      return json({ message: 'not found' }, 404);
+    }
+
+    if (pathname === '/api/v1/users') {
+      return json(users);
+    }
+
+    if (pathname === `/api/v1/users/${encodeURIComponent(username)}/permissions`) {
+      if (username === 'admin') {
+        return json({ '*': [{ actions: ['*'], scopes: ['*'] }] });
+      }
+      return json({
+        'payments-prod': [{ actions: ['read', 'create', 'update'], scopes: ['Dashboard', 'Datasource'] }],
+        'orders-prod': [{ actions: ['read'], scopes: ['Dashboard', 'Datasource'] }],
+      });
+    }
+
+    if (pathname === '/api/v1/globalroles') {
+      return json(globalRoles);
+    }
+
+    if (pathname === '/api/v1/globalrolebindings') {
+      return json(globalRoleBindings);
+    }
+
+    const projectMatch = /^\/api\/v1\/projects\/([^/]+)\/([^/]+)$/.exec(pathname);
+    if (projectMatch) {
+      const [, projectName, resourceType] = projectMatch;
+      if (resourceType === 'dashboards') {
+        return json(projectName === 'observability' ? dashboards : []);
+      }
+      if (resourceType === 'datasources') {
+        if (projectName === 'payments-prod') {
+          return json([
+            {
+              kind: 'Datasource',
+              metadata: { name: 'prom-payments', project: 'payments-prod', createdAt: nowIso, updatedAt: nowIso },
+              spec: {
+                default: true,
+                display: { name: 'Prometheus Payments' },
+                plugin: {
+                  kind: 'PrometheusDatasource',
+                  spec: { proxy: { kind: 'HTTPProxy', spec: { url: 'http://prometheus-payments:9090' } } },
+                },
+              },
+            },
+          ]);
+        }
+        return json([]);
+      }
+      if (resourceType === 'folders') {
+        return json([]);
+      }
+      if (resourceType === 'secrets') {
+        return json([]);
+      }
+      if (resourceType === 'variables') {
+        return json([]);
+      }
+      if (resourceType === 'roles') {
+        return json([]);
+      }
+      if (resourceType === 'rolebindings') {
+        return json([]);
+      }
+    }
+
+    if (pathname.startsWith('/api/v1/')) {
+      return json([]);
+    }
+
+    // Proxy endpoints for Prometheus, VictoriaLogs, and Tempo
+    if (pathname.startsWith('/proxy/')) {
+      if (pathname.endsWith('/api/v1/query')) {
+        const expr = url.searchParams.get('query') ?? '';
+        if (expr.includes('kube_node_info')) {
+          return json({
+            status: 'success',
+            data: {
+              resultType: 'vector',
+              result: [
+                {
+                  metric: {
+                    node: 'worker-node-01',
+                    internal_ip: '10.0.1.11',
+                    kubelet_version: 'v1.31.2',
+                    kernel_version: '6.8.0-45-generic',
+                    os_image: 'Ubuntu 24.04.1 LTS',
+                  },
+                  value: [nowSec, '1'],
+                },
+                {
+                  metric: {
+                    node: 'worker-node-02',
+                    internal_ip: '10.0.1.12',
+                    kubelet_version: 'v1.31.2',
+                    kernel_version: '6.8.0-45-generic',
+                    os_image: 'Ubuntu 24.04.1 LTS',
+                  },
+                  value: [nowSec, '1'],
+                },
+              ],
+            },
+          });
+        }
+        if (expr.includes('kube_node_role')) {
+          return json({
+            status: 'success',
+            data: {
+              resultType: 'vector',
+              result: [
+                { metric: { node: 'worker-node-01', role: 'worker' }, value: [nowSec, '1'] },
+                { metric: { node: 'worker-node-02', role: 'worker' }, value: [nowSec, '1'] },
+              ],
+            },
+          });
+        }
+        if (expr.includes('node_uname_info')) {
+          return json({
+            status: 'success',
+            data: {
+              resultType: 'vector',
+              result: [
+                { metric: { node: 'worker-node-01', machine: 'x86_64', sysname: 'Linux' }, value: [nowSec, '1'] },
+                { metric: { node: 'worker-node-02', machine: 'x86_64', sysname: 'Linux' }, value: [nowSec, '1'] },
+              ],
+            },
+          });
+        }
+        if (expr.includes('node_cpu_seconds_total') && expr.startsWith('count')) {
+          return json({
+            status: 'success',
+            data: {
+              resultType: 'vector',
+              result: [
+                { metric: { node: 'worker-node-01' }, value: [nowSec, '16'] },
+                { metric: { node: 'worker-node-02' }, value: [nowSec, '16'] },
+              ],
+            },
+          });
+        }
+        if (expr.includes('node_cpu_seconds_total')) {
+          return json({
+            status: 'success',
+            data: {
+              resultType: 'vector',
+              result: [
+                { metric: { node: 'worker-node-01' }, value: [nowSec, '34.2'] },
+                { metric: { node: 'worker-node-02' }, value: [nowSec, '68.5'] },
+              ],
+            },
+          });
+        }
+        if (expr.includes('MemAvailable')) {
+          return json({
+            status: 'success',
+            data: {
+              resultType: 'vector',
+              result: [
+                { metric: { node: 'worker-node-01' }, value: [nowSec, '52.4'] },
+                { metric: { node: 'worker-node-02' }, value: [nowSec, '71.8'] },
+              ],
+            },
+          });
+        }
+        if (expr.includes('MemTotal')) {
+          return json({
+            status: 'success',
+            data: {
+              resultType: 'vector',
+              result: [
+                { metric: { node: 'worker-node-01' }, value: [nowSec, String(64 * 1024 ** 3)] },
+                { metric: { node: 'worker-node-02' }, value: [nowSec, String(64 * 1024 ** 3)] },
+              ],
+            },
+          });
+        }
+        if (expr.includes('node_boot_time_seconds')) {
+          return json({
+            status: 'success',
+            data: {
+              resultType: 'vector',
+              result: [
+                { metric: { node: 'worker-node-01' }, value: [nowSec, '864000'] },
+                { metric: { node: 'worker-node-02' }, value: [nowSec, '432000'] },
+              ],
+            },
+          });
+        }
+        if (expr === 'up') {
+          return json({
+            status: 'success',
+            data: {
+              resultType: 'vector',
+              result: [
+                { metric: { node: 'worker-node-01', instance: '10.0.1.11:9100' }, value: [nowSec, '1'] },
+                { metric: { node: 'worker-node-02', instance: '10.0.1.12:9100' }, value: [nowSec, '1'] },
+              ],
+            },
+          });
+        }
+        return json({
+          status: 'success',
+          data: {
+            resultType: 'vector',
+            result: [{ metric: { node: 'worker-node-01' }, value: [nowSec, '18.5'] }],
+          },
+        });
+      }
+
+      if (pathname.endsWith('/api/v1/rules')) {
+        return json({
+          status: 'success',
+          data: {
+            groups: [
+              {
+                name: 'cluster-rules',
+                file: '/etc/prometheus/rules.yml',
+                interval: 30,
+                rules: [
+                  {
+                    name: 'HighNodeCPU',
+                    query: 'avg by (node) (rate(node_cpu_seconds_total[5m])) > 0.8',
+                    duration: 300,
+                    type: 'alerting',
+                    state: 'inactive',
+                    health: 'ok',
+                    alerts: [],
+                  },
+                ],
+              },
+            ],
+          },
+        });
+      }
+
+      if (pathname.endsWith('/api/v1/status/buildinfo')) {
+        return json({ status: 'success', data: { version: '2.53.0' } });
+      }
+
+      if (pathname.endsWith('/select/logsql/query')) {
+        const q = url.searchParams.get('query') ?? '*';
+        const filtered =
+          q.includes('err|fatal|crit|panic') && !q.includes('NOT')
+            ? logEntries.filter((e) => e.level === 'error')
+            : logEntries;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/x-ndjson',
+          body: filtered.map((e) => JSON.stringify(e)).join('\n'),
+        });
+      }
+
+      if (pathname.endsWith('/select/logsql/hits')) {
+        return json({
+          hits: [
+            {
+              timestamps: [prev2Iso, prevIso, nowIso],
+              values: [1, 1, 1],
+            },
+          ],
+        });
+      }
+
+      if (pathname.endsWith('/select/logsql/field_names')) {
+        return json({
+          values: [
+            { value: 'level', hits: 3 },
+            { value: 'kubernetes.pod_namespace', hits: 3 },
+            { value: 'kubernetes.container_name', hits: 3 },
+            { value: 'service.name', hits: 3 },
+          ],
+        });
+      }
+
+      if (pathname.endsWith('/select/logsql/field_values')) {
+        return json({
+          values: [
+            { value: 'error', hits: 1 },
+            { value: 'warn', hits: 1 },
+            { value: 'info', hits: 1 },
+          ],
+        });
+      }
+
+      if (pathname.endsWith('/api/search/tag/service.name/values')) {
+        return json({ tagValues: ['checkout-api', 'payment-worker'] });
+      }
+
+      if (pathname.endsWith('/api/search')) {
+        return json({
+          traces: [
+            {
+              traceID: SAMPLE_TRACE_ID,
+              rootServiceName: 'checkout-api',
+              rootTraceName: 'POST /api/checkout',
+              startTimeUnixNano: String(BigInt(Date.now()) * 1_000_000n),
+              durationMs: 142,
+            },
+          ],
+        });
+      }
+
+      if (pathname.includes(`/api/traces/${SAMPLE_TRACE_ID}`)) {
+        const startNano = BigInt(Date.now() - 1000) * 1_000_000n;
+        return json({
+          batches: [
+            {
+              resource: {
+                attributes: [
+                  { key: 'service.name', value: { stringValue: 'checkout-api' } },
+                  { key: 'k8s.namespace.name', value: { stringValue: 'payments-prod' } },
+                ],
+              },
+              scopeSpans: [
+                {
+                  spans: [
+                    {
+                      traceId: SAMPLE_TRACE_ID,
+                      spanId: 'span-root-001',
+                      name: 'POST /api/checkout',
+                      startTimeUnixNano: String(startNano),
+                      endTimeUnixNano: String(startNano + 142_000_000n),
+                      attributes: [
+                        { key: 'http.method', value: { stringValue: 'POST' } },
+                        { key: 'http.status_code', value: { intValue: '200' } },
+                      ],
+                      events: [
+                        {
+                          timeUnixNano: String(startNano + 25_000_000n),
+                          name: 'payment.authorized',
+                          attributes: [{ key: 'provider', value: { stringValue: 'stripe' } }],
+                        },
+                      ],
+                    },
+                    {
+                      traceId: SAMPLE_TRACE_ID,
+                      spanId: 'span-child-002',
+                      parentSpanId: 'span-root-001',
+                      name: 'SELECT orders',
+                      startTimeUnixNano: String(startNano + 30_000_000n),
+                      endTimeUnixNano: String(startNano + 90_000_000n),
+                      attributes: [{ key: 'db.system', value: { stringValue: 'postgresql' } }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+      }
+    }
+
+    return route.fulfill({ status: 404, contentType: 'application/json', body: '{"message":"unmocked"}' });
+  });
+}
+
+test.describe('Phase 4 UI Consistency, Accessibility & Theme Guardrails', () => {
+  for (const theme of THEMES) {
+    for (const vp of VIEWPORTS) {
+      test(`all 15 routes render cleanly with 0 pageerror, 0 overflow, Title Case header, and 0 serious/critical axe violations (${theme} / ${vp.name})`, async ({
+        page,
+      }) => {
+        test.setTimeout(180_000);
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await installApiMocks(page, { username: 'admin', themeMode: theme });
+
+        const pageErrors: string[] = [];
+        page.on('pageerror', (err) => {
+          pageErrors.push(`${err.name}: ${err.message}`);
+        });
+
+        for (const routeInfo of ALL_ROUTES) {
+          await page.goto(routeInfo.path, { waitUntil: 'domcontentloaded' });
+          const header = page.locator('header');
+          await expect(header).toBeVisible();
+          await expect(header).toContainText(routeInfo.title);
+          const headerTitleStyle = await header.locator('.MuiTypography-subtitle1').first().evaluate((el) => ({
+            innerText: (el as HTMLElement).innerText.trim(),
+            textTransform: getComputedStyle(el).textTransform,
+          }));
+          expect(headerTitleStyle.innerText).toBe(routeInfo.title);
+          expect(headerTitleStyle.textTransform).not.toBe('uppercase');
+
+          // Wait briefly for route lazy-load Suspense & initial query settle
+          await page.waitForSelector('main', { state: 'visible' });
+          await page.waitForTimeout(250);
+
+          const overflow = await page.evaluate(() => ({
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          }));
+          expect(
+            overflow.scrollWidth,
+            `Horizontal overflow on ${routeInfo.path} (${theme}/${vp.name}): scrollWidth=${overflow.scrollWidth}, innerWidth=${overflow.innerWidth}`,
+          ).toBeLessThanOrEqual(overflow.innerWidth);
+
+          const axeResults = await new AxeBuilder({ page }).analyze();
+          const severeViolations = axeResults.violations.filter(
+            (v) => v.impact === 'serious' || v.impact === 'critical',
+          );
+          expect(
+            severeViolations,
+            `Axe serious/critical violations on ${routeInfo.path} (${theme}/${vp.name}): ${JSON.stringify(
+              severeViolations.map((v) => ({
+                id: v.id,
+                impact: v.impact,
+                nodes: v.nodes.slice(0, 3).map((n) => ({ html: n.html, summary: n.failureSummary })),
+              })),
+              null,
+              2,
+            )}`,
+          ).toEqual([]);
+        }
+
+        expect(pageErrors, `Uncaught pageerrors: ${pageErrors.join(' | ')}`).toEqual([]);
+      });
+    }
+  }
+
+  test('dark mode dialogs, drawers, and popovers never leak #2A2E42 paper background and pass axe', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await installApiMocks(page, { username: 'admin', themeMode: 'dark' });
+
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const assertNoSevereAxe = async (label: string) => {
+      const results = await new AxeBuilder({ page }).analyze();
+      const severe = results.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+      expect(
+        severe,
+        `Axe serious/critical violations in ${label}: ${JSON.stringify(
+          severe.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.slice(0, 2).map((n) => n.html) })),
+        )}`,
+      ).toEqual([]);
+    };
+
+    // 1. User Preferences dialog on /explore/logs
+    await page.goto('/explore/logs', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Logs Explorer Preferences' }).click();
+    const prefsPaper = page.locator('.MuiDialog-paper').first();
+    await expect(prefsPaper).toBeVisible();
+    const prefsBg = await prefsPaper.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(prefsBg).not.toBe('rgb(42, 46, 66)');
+    expect(prefsBg).toBe('rgb(17, 24, 39)');
+    await assertNoSevereAxe('UserPreferencesDialog');
+    await page.keyboard.press('Escape');
+
+    // 2. Add data source dialog on /datasources
+    await page.goto('/datasources', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: /add data source/i }).click();
+    const dsPaper = page.locator('.MuiDialog-paper').first();
+    await expect(dsPaper).toBeVisible();
+    const dsBg = await dsPaper.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(dsBg).not.toBe('rgb(42, 46, 66)');
+    expect(dsBg).toBe('rgb(17, 24, 39)');
+    await assertNoSevereAxe('DatasourceDialogs');
+    await page.keyboard.press('Escape');
+
+    // 3. Create alert rule dialog on /alerts
+    await page.goto('/alerts', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: /add rule/i }).click();
+    const alertPaper = page.locator('.MuiDialog-paper').first();
+    await expect(alertPaper).toBeVisible();
+    const alertBg = await alertPaper.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(alertBg).not.toBe('rgb(42, 46, 66)');
+    expect(alertBg).toBe('rgb(17, 24, 39)');
+    await assertNoSevereAxe('AlertRuleDialogs');
+    await page.keyboard.press('Escape');
+
+    // 4. New dashboard dialog (Clone + Import JSON tabs) on /dashboards
+    await page.goto('/dashboards', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'New dashboard', exact: true }).click();
+    const dashPaper = page.locator('.MuiDialog-paper').first();
+    await expect(dashPaper).toBeVisible();
+    const dashBg = await dashPaper.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(dashBg).not.toBe('rgb(42, 46, 66)');
+    expect(dashBg).toBe('rgb(17, 24, 39)');
+    await dashPaper.getByRole('tab', { name: 'Clone Existing' }).click();
+    await assertNoSevereAxe('DashboardDialogs (Clone Existing)');
+    await dashPaper.getByRole('tab', { name: 'Import JSON' }).click();
+    await assertNoSevereAxe('DashboardDialogs (Import JSON)');
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('collapsed 64px sidebar opens section flyout menu and navigates to child route', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await installApiMocks(page, { username: 'admin', themeMode: 'dark' });
+
+    await page.goto('/dashboards', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Collapse navigation' }).click();
+
+    const nav = page.locator('nav').first();
+    await expect(nav).toHaveCSS('width', '64px');
+
+    await nav.getByRole('button', { name: 'Integrations' }).click();
+    const flyoutPaper = page.locator('.MuiPopover-paper');
+    await expect(flyoutPaper).toBeVisible();
+    const flyoutBg = await flyoutPaper.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(flyoutBg).not.toBe('rgb(42, 46, 66)');
+
+    await flyoutPaper.getByRole('menuitem', { name: 'Secrets' }).click();
+    await expect(page).toHaveURL(/\/secrets/);
+    await expect(page.locator('header')).toContainText('Secrets');
+  });
+
+  test('interactive TraceDetailDrawer Raw JSON JsonViewer and LogsExplorerView level filter chips', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await installApiMocks(page, { username: 'admin', themeMode: 'dark' });
+
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    // TraceDetailDrawer -> dark drawer surface check + axe check + Raw JSON tab -> JsonViewer
+    await page.goto('/explore/traces', { waitUntil: 'domcontentloaded' });
+    const traceCell = page.getByText(SAMPLE_TRACE_ID.slice(0, 12));
+    await expect(traceCell).toBeVisible();
+    await traceCell.click();
+
+    const drawerPaper = page.locator('.MuiDrawer-paper').last();
+    await expect(drawerPaper).toBeVisible();
+    const drawerBg = await drawerPaper.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(drawerBg).not.toBe('rgb(42, 46, 66)');
+    expect(drawerBg).toBe('rgb(17, 24, 39)');
+
+    const rawJsonTab = page.getByRole('tab', { name: 'Raw JSON' });
+    await expect(rawJsonTab).toBeVisible();
+    await rawJsonTab.click();
+    await expect(page.getByText('Span Raw JSON')).toBeVisible();
+    await expect(page.getByText('"span-root-001"')).toBeVisible();
+
+    const drawerAxe = await new AxeBuilder({ page }).analyze();
+    const drawerSevere = drawerAxe.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+    expect(
+      drawerSevere,
+      `Axe serious/critical violations in TraceDetailDrawer: ${JSON.stringify(
+        drawerSevere.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.slice(0, 2).map((n) => n.html) })),
+      )}`,
+    ).toEqual([]);
+
+    // LogsExplorerView -> level filter chips
+    await page.goto('/explore/logs', { waitUntil: 'domcontentloaded' });
+    const errorChip = page.getByRole('button', { name: /Error \(/ });
+    await expect(errorChip).toBeVisible();
+    await errorChip.click();
+    await expect(page.getByText('Payment gateway timeout while committing checkout transaction')).toBeVisible();
+    await expect(page.getByText('Order settlement batch completed successfully')).toHaveCount(0);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('workspace-scoped header switch updates scope on /explore and /dashboards', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await installApiMocks(page, { username: 'alice', themeMode: 'light', workspaceScoped: true, mockExplorePlugins: true });
+
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto('/explore', { waitUntil: 'domcontentloaded' });
+    const header = page.locator('header');
+    const wsSelect = header.getByRole('combobox');
+    await expect(wsSelect).toBeVisible();
+    await expect(wsSelect).toContainText('payments-ws');
+    await expect(page.getByTestId('mock-prom-panel')).toContainText('scope=global');
+
+    // Select a project Datasource Scope override, then switch workspace in header and verify clean remount/reset
+    await page.getByRole('combobox', { name: 'Datasource Scope' }).click();
+    await page.getByRole('option', { name: 'Payments Prod' }).click();
+    await expect(page.getByTestId('mock-prom-panel')).toContainText('scope=payments-prod');
+    await expect(page.getByTestId('mock-prom-panel')).toContainText('Prometheus Payments');
+
+    await wsSelect.click();
+    await page.getByRole('option', { name: /orders-ws/ }).click();
+    await expect(wsSelect).toContainText('orders-ws');
+    await expect(page.getByTestId('mock-prom-panel')).toContainText('scope=global');
+
+    await page.locator('nav').first().getByText('Dashboards', { exact: true }).click();
+    await expect(page).toHaveURL(/\/dashboards/);
+    await expect(header.getByRole('combobox')).toContainText('orders-ws');
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  for (const theme of THEMES) {
+    test(`Metrics Explorer renders Explorers sidebar, switches plugins, collapses/expands, switches Datasource Scope, and never clips Datasource Scope label (${theme})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await installApiMocks(page, { username: 'admin', themeMode: theme, mockExplorePlugins: true });
+
+      const pageErrors: string[] = [];
+      page.on('pageerror', (err) => pageErrors.push(`${err.name}: ${err.message}`));
+
+      await page.goto('/explore', { waitUntil: 'domcontentloaded' });
+
+      const toolbar = page.locator('[data-testid="explore-toolbar"]');
+      await expect(toolbar).toBeVisible();
+      await expect(page.locator('#explore-project-label')).toHaveText('Datasource Scope');
+
+      const assertLabelNotClipped = async (contextLabel: string) => {
+        const clippingInfo = await page.evaluate(() => {
+          const label = document.getElementById('explore-project-label');
+          if (!label) return { found: false, labelHeight: 0, clippedBy: [] as string[] };
+          const labelRect = label.getBoundingClientRect();
+          const clippedBy: string[] = [];
+          let el: HTMLElement | null = label.parentElement;
+          while (el && el !== document.documentElement) {
+            const style = getComputedStyle(el);
+            const clipsY = ['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowY);
+            const clipsX = ['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowX);
+            const rect = el.getBoundingClientRect();
+            if (clipsY && (labelRect.top < rect.top - 0.5 || labelRect.bottom > rect.bottom + 0.5)) {
+              clippedBy.push(
+                `${el.tagName}.${el.className} (overflowY=${style.overflowY}, labelTop=${labelRect.top.toFixed(1)}, parentTop=${rect.top.toFixed(1)})`,
+              );
+            }
+            if (clipsX && (labelRect.left < rect.left - 0.5 || labelRect.right > rect.right + 0.5)) {
+              clippedBy.push(
+                `${el.tagName}.${el.className} (overflowX=${style.overflowX}, labelLeft=${labelRect.left.toFixed(1)}, parentLeft=${rect.left.toFixed(1)})`,
+              );
+            }
+            el = el.parentElement;
+          }
+          return { found: true, labelHeight: labelRect.height, clippedBy };
+        });
+        expect(clippingInfo.found, `${contextLabel}: #explore-project-label not found`).toBe(true);
+        expect(clippingInfo.labelHeight, `${contextLabel}: #explore-project-label has collapsed height`).toBeGreaterThan(8);
+        expect(clippingInfo.clippedBy, `${contextLabel}: Datasource Scope label clipped`).toEqual([]);
+      };
+
+      await assertLabelNotClipped(`${theme}/desktop`);
+
+      // Desktop CollapsibleSidebarCard has "Explorers" title and mounts the default plugin consuming host SDK context
+      await expect(page.getByText('Explorers', { exact: true })).toBeVisible();
+      const promPanel = page.getByTestId('mock-prom-panel');
+      await expect(promPanel).toContainText('Mock Prometheus Explorer Panel');
+      await expect(promPanel).toContainText('scope=global');
+      await expect(promPanel).toContainText('Prometheus Main');
+
+      // Switch Datasource Scope dropdown from Global Datasources to Payments Prod and verify project datasources resolve
+      await page.getByRole('combobox', { name: 'Datasource Scope' }).click();
+      await page.getByRole('option', { name: 'Payments Prod' }).click();
+      await expect(promPanel).toContainText('scope=payments-prod');
+      await expect(promPanel).toContainText('Prometheus Payments');
+
+      // Switch explorer via desktop sidebar
+      await page.getByRole('button', { name: 'Traces', exact: true }).click();
+      await expect(page.getByText('Mock Tempo Explorer Panel')).toBeVisible();
+
+      // Collapse & expand the Explorers sidebar
+      await page.getByRole('button', { name: 'Collapse Explorers sidebar' }).click();
+      const expandBtn = page.getByRole('button', { name: 'Expand Explorers sidebar' });
+      await expect(expandBtn).toBeVisible();
+      await expandBtn.click();
+      await expect(page.getByRole('button', { name: 'Collapse Explorers sidebar' })).toBeVisible();
+
+      // Accessibility check with mounted explorer sidebar & plugin (desktop)
+      const desktopAxe = await new AxeBuilder({ page }).analyze();
+      const desktopSevere = desktopAxe.violations.filter(
+        (v) => v.impact === 'serious' || v.impact === 'critical',
+      );
+      expect(desktopSevere).toEqual([]);
+
+      // Mobile viewport (< 900px): sidebar hides, responsive chip bar switches plugins, no overflow, label clipping, or axe issues
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.getByRole('button', { name: 'Collapse Explorers sidebar' })).toBeHidden();
+      const metricsMobileChip = page.locator('.MuiChip-clickable', { hasText: 'Metrics' });
+      await expect(metricsMobileChip).toBeVisible();
+      await metricsMobileChip.click();
+      await expect(page.getByTestId('mock-prom-panel')).toContainText('Mock Prometheus Explorer Panel');
+
+      await assertLabelNotClipped(`${theme}/mobile`);
+
+      const mobileAxe = await new AxeBuilder({ page }).analyze();
+      const mobileSevere = mobileAxe.violations.filter(
+        (v) => v.impact === 'serious' || v.impact === 'critical',
+      );
+      expect(mobileSevere).toEqual([]);
+
+      const overflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth);
+      expect(pageErrors).toEqual([]);
+    });
+  }
+
+  test('Metrics Explorer handles unknown ?explorer query param and recovers from /api/v1/plugins errors', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await installApiMocks(page, { username: 'admin', themeMode: 'light', mockExplorePlugins: true });
+
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(`${err.name}: ${err.message}`));
+
+    // 1. Unknown explorer deep link shows info Alert and recovers when clicking a valid plugin
+    await page.goto('/explore?explorer=nonexistent-plugin', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByText('Explorers', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Explorer plugin .*nonexistent-plugin.* is not available/)).toBeVisible();
+    await page.getByRole('button', { name: 'Metrics', exact: true }).click();
+    await expect(page.getByTestId('mock-prom-panel')).toContainText('Mock Prometheus Explorer Panel');
+
+    // 2. Failing /api/v1/plugins shows error Alert with working Retry instead of infinite loading spinner
+    let failOnce = true;
+    await page.route('**/api/v1/plugins', async (route) => {
+      if (failOnce) {
+        failOnce = false;
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: 'plugin registry unavailable' }),
+        });
+      }
+      return route.fallback();
+    });
+
+    await page.goto('/explore', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByText(/Failed to load explorer plugins/)).toBeVisible();
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await expect(page.getByText('Explorers', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('mock-prom-panel')).toContainText('Mock Prometheus Explorer Panel');
+
+    expect(pageErrors).toEqual([]);
+  });
+});

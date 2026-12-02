@@ -419,7 +419,7 @@ export function UsersView() {
           </Button>
         </Box>
 
-        <TableContainer>
+        <TableContainer tabIndex={0} aria-label="Users table">
           <Table size="small">
             <TableHead>
               <TableRow>
@@ -502,6 +502,7 @@ export function UsersView() {
                           <IconButton
                             size="small"
                             color="error"
+                            aria-label={`Delete user ${user.metadata.name}`}
                             disabled={isSelf}
                             onClick={() => setDeleteTarget(user)}
                           >
@@ -630,6 +631,7 @@ export function UsersView() {
                               <Select
                                 multiple
                                 displayEmpty
+                                SelectDisplayProps={{ 'aria-label': `Roles for project ${entry.project}` }}
                                 value={selectedRoles}
                                 onChange={(e) => {
                                   const val = e.target.value;

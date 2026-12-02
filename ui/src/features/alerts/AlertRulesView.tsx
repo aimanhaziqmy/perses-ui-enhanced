@@ -3,7 +3,6 @@ import {
   Box,
   Button,
   Card,
-  CardContent,
   Chip,
   CircularProgress,
   FormControl,
@@ -14,7 +13,6 @@ import {
   Select,
   Stack,
   Switch,
-  Tab,
   Table,
   TableBody,
   TableCell,
@@ -22,7 +20,6 @@ import {
   TableHead,
   TablePagination,
   TableRow,
-  Tabs,
   TextField,
   Tooltip,
   Typography,
@@ -57,6 +54,7 @@ import type { ExportFormat } from '@/lib/export/exportRecords';
 import { exportRecordsToFile } from '@/lib/export/exportRecords';
 import { AlertRuleDialogs, type RuleFormState } from './AlertRuleDialogs';
 import { BackendAlertsPanel } from './BackendAlertsPanel';
+import { CollapsibleSidebarCard } from '@/components/ui/CollapsibleSidebarCard';
 
 const SUGGESTED_GROUPS = ['Core Infrastructure', 'GPU & AI Compute', 'Workloads', 'Storage', 'Observability', 'Custom'];
 
@@ -93,9 +91,9 @@ export function AlertRulesView({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const [subTab, setSubTab] = useState<'rules' | 'backend' | 'events'>(defaultSubTab);
+  const subTab = defaultSubTab;
   useEffect(() => {
-    setSubTab(defaultSubTab);
+    setPage(0);
   }, [defaultSubTab]);
   const [selectedGroup, setSelectedGroup] = useState<string>('All');
   const [groupFilterText, setGroupFilterText] = useState<string>('');
@@ -390,95 +388,123 @@ export function AlertRulesView({
         </Alert>
       )}
 
-      <Card>
-        <Box sx={{ px: 2, borderBottom: `1px solid ${muiTheme.palette.surface.borderSubtle}` }}>
-          <Tabs
-            value={subTab}
-            onChange={(_, val: 'rules' | 'backend' | 'events') => {
-              setSubTab(val);
-              setPage(0);
-            }}
-            sx={{ minHeight: 42, '& .MuiTab-root': { minHeight: 42, py: 0.75, fontSize: 13 } }}
-          >
-            <Tab value="rules" label={`Alert rules (${rulesConfig.length})`} />
-            <Tab value="backend" label="Backend Rules & Alerts" />
-            <Tab value="events" label="Cluster Events (Logs)" />
-          </Tabs>
-        </Box>
-      </Card>
-
       {subTab === 'backend' ? (
         <BackendAlertsPanel />
       ) : subTab === 'rules' ? (
-        <Box sx={{ display: 'flex', gap: 2, alignItems: 'stretch' }}>
-          {/* Left Preset Filters & Groups */}
-          <Card sx={{ width: 224, flexShrink: 0, display: { xs: 'none', md: 'block' } }}>
-            <CardContent sx={{ p: 1.75 }}>
-              <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
-                Preset filters
-              </Typography>
-              <Box
-                onClick={() => {
-                  setSelectedGroup('All');
-                  setPage(0);
-                }}
-                sx={{
-                  px: 1.25,
-                  py: 0.75,
-                  mb: 2,
-                  borderRadius: 1,
-                  cursor: 'pointer',
-                  fontSize: 13,
-                  fontWeight: selectedGroup === 'All' ? 600 : 400,
-                  bgcolor: selectedGroup === 'All' ? muiTheme.palette.surface.bgActiveNav : 'transparent',
-                  color: selectedGroup === 'All' ? 'primary.main' : 'text.primary',
-                }}
-              >
-                All ({rulesConfig.length})
-              </Box>
-
-              <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
-                Rule groups
-              </Typography>
-              <TextField
-                size="small"
-                fullWidth
-                placeholder="Search groups..."
-                value={groupFilterText}
-                onChange={(e) => setGroupFilterText(e.target.value)}
-                sx={{ mb: 1.25, '& .MuiInputBase-input': { fontSize: 12.5, py: 0.75 } }}
-              />
-              <Stack spacing={0.4}>
-                {ruleGroups
-                  .filter((g) => g.toLowerCase().includes(groupFilterText.trim().toLowerCase()))
-                  .map((group) => {
-                    const selected = selectedGroup === group;
-                    return (
-                      <Box
-                        key={group}
-                        onClick={() => {
-                          setSelectedGroup(group);
-                          setPage(0);
-                        }}
-                        sx={{
-                          px: 1.25,
-                          py: 0.75,
-                          borderRadius: 1,
-                          cursor: 'pointer',
-                          fontSize: 13,
-                          fontWeight: selected ? 600 : 400,
-                          bgcolor: selected ? muiTheme.palette.surface.bgActiveNav : 'transparent',
-                          color: selected ? 'primary.main' : 'text.secondary',
-                          '&:hover': { bgcolor: muiTheme.palette.surface.bgHover },
-                        }}
-                      >
-                        {group}
-                      </Box>
-                    );
-                  })}
-              </Stack>
-            </CardContent>
+        <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, gap: 2, alignItems: 'stretch' }}>
+          {/* Mobile Rule Group Filter Bar (when CollapsibleSidebarCard is hidden < 900px) */}
+          <Card
+            sx={{
+              display: { xs: 'flex', md: 'none' },
+              alignItems: 'center',
+              gap: 0.75,
+              p: 1,
+              overflowX: 'auto',
+              flexShrink: 0,
+            }}
+          >
+            <Chip
+              size="small"
+              label={`All (${rulesConfig.length})`}
+              clickable
+              color={selectedGroup === 'All' ? 'primary' : 'default'}
+              variant={selectedGroup === 'All' ? 'filled' : 'outlined'}
+              onClick={() => {
+                setSelectedGroup('All');
+                setPage(0);
+              }}
+              sx={{ flexShrink: 0, fontWeight: selectedGroup === 'All' ? 600 : 500 }}
+            />
+            {ruleGroups.map((group) => {
+              const selected = selectedGroup === group;
+              return (
+                <Chip
+                  key={group}
+                  size="small"
+                  label={group}
+                  clickable
+                  color={selected ? 'primary' : 'default'}
+                  variant={selected ? 'filled' : 'outlined'}
+                  onClick={() => {
+                    setSelectedGroup(group);
+                    setPage(0);
+                  }}
+                  sx={{ flexShrink: 0, fontWeight: selected ? 600 : 500 }}
+                />
+              );
+            })}
           </Card>
+
+          {/* Left Preset Filters & Groups */}
+          <CollapsibleSidebarCard
+            title="Rule filters"
+            collapsedLabel={`Filters (${rulesConfig.length})`}
+            storageKey="perses.sidebar.alert-rules.open"
+          >
+            <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
+              Preset filters
+            </Typography>
+            <Box
+              onClick={() => {
+                setSelectedGroup('All');
+                setPage(0);
+              }}
+              sx={{
+                px: 1.25,
+                py: 0.75,
+                mb: 2,
+                borderRadius: 1,
+                cursor: 'pointer',
+                fontSize: 13,
+                fontWeight: selectedGroup === 'All' ? 600 : 400,
+                bgcolor: selectedGroup === 'All' ? muiTheme.palette.surface.bgActiveNav : 'transparent',
+                color: selectedGroup === 'All' ? 'primary.main' : 'text.primary',
+              }}
+            >
+              All ({rulesConfig.length})
+            </Box>
+
+            <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
+              Rule groups
+            </Typography>
+            <TextField
+              size="small"
+              fullWidth
+              placeholder="Search groups..."
+              value={groupFilterText}
+              onChange={(e) => setGroupFilterText(e.target.value)}
+              sx={{ mb: 1.25, '& .MuiInputBase-input': { fontSize: 12.5, py: 0.75 } }}
+            />
+            <Stack spacing={0.4}>
+              {ruleGroups
+                .filter((g) => g.toLowerCase().includes(groupFilterText.trim().toLowerCase()))
+                .map((group) => {
+                  const selected = selectedGroup === group;
+                  return (
+                    <Box
+                      key={group}
+                      onClick={() => {
+                        setSelectedGroup(group);
+                        setPage(0);
+                      }}
+                      sx={{
+                        px: 1.25,
+                        py: 0.75,
+                        borderRadius: 1,
+                        cursor: 'pointer',
+                        fontSize: 13,
+                        fontWeight: selected ? 600 : 400,
+                        bgcolor: selected ? muiTheme.palette.surface.bgActiveNav : 'transparent',
+                        color: selected ? 'primary.main' : 'text.secondary',
+                        '&:hover': { bgcolor: muiTheme.palette.surface.bgHover },
+                      }}
+                    >
+                      {group}
+                    </Box>
+                  );
+                })}
+            </Stack>
+          </CollapsibleSidebarCard>
 
           {/* Right Rules Table */}
           <Card sx={{ flex: 1, minWidth: 0 }}>
@@ -494,6 +520,7 @@ export function AlertRulesView({
             >
               <IconButton
                 size="small"
+                aria-label="Refresh alert rules"
                 onClick={() => void refetchRules()}
                 disabled={fetchingRules}
                 sx={{ border: `1px solid ${muiTheme.palette.surface.borderSubtle}`, borderRadius: 1 }}
@@ -503,6 +530,7 @@ export function AlertRulesView({
 
               <FormControl size="small" sx={{ minWidth: 160 }}>
                 <Select
+                  SelectDisplayProps={{ 'aria-label': 'Filter by datasource' }}
                   value={datasourceFilter}
                   onChange={(e) => {
                     setDatasourceFilter(e.target.value);
@@ -517,6 +545,7 @@ export function AlertRulesView({
 
               <FormControl size="small" sx={{ minWidth: 130 }}>
                 <Select
+                  SelectDisplayProps={{ 'aria-label': 'Filter by severity' }}
                   value={severityFilter}
                   onChange={(e) => {
                     setSeverityFilter(e.target.value);
@@ -575,7 +604,7 @@ export function AlertRulesView({
               </Stack>
             ) : (
               <>
-                <TableContainer>
+                <TableContainer tabIndex={0} aria-label="Alert rules table">
                   <Table size="small">
                     <TableHead>
                       <TableRow>
@@ -663,6 +692,7 @@ export function AlertRulesView({
                                 color="primary"
                                 disabled={!canEdit}
                                 checked={rule.enabled}
+                                inputProps={{ 'aria-label': `Enable rule ${rule.name}` }}
                                 onChange={(e) => void handleToggleRule(rule.rule, e.target.checked)}
                               />
                             </TableCell>
@@ -735,6 +765,7 @@ export function AlertRulesView({
             <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" sx={{ flex: 1 }}>
               <IconButton
                 size="small"
+                aria-label="Refresh cluster events"
                 onClick={() => void refetchEvents()}
                 disabled={fetchingEvents || !activeVlTarget}
                 sx={{ border: `1px solid ${muiTheme.palette.surface.borderSubtle}`, borderRadius: 1 }}
@@ -744,7 +775,11 @@ export function AlertRulesView({
 
               {vlTargets.length > 0 && (
                 <FormControl size="small" sx={{ minWidth: 180 }}>
-                  <Select value={selectedVlKey} onChange={(e) => setSelectedVlKey(e.target.value)}>
+                  <Select
+                    SelectDisplayProps={{ 'aria-label': 'VictoriaLogs datasource' }}
+                    value={selectedVlKey}
+                    onChange={(e) => setSelectedVlKey(e.target.value)}
+                  >
                     {vlTargets.map((t) => (
                       <MenuItem key={datasourceTargetKey(t)} value={datasourceTargetKey(t)}>
                         {t.displayName} ({t.scope === 'global' ? 'Global' : t.project})
@@ -841,7 +876,7 @@ export function AlertRulesView({
                   <CircularProgress size={28} />
                 </Stack>
               ) : (
-                <TableContainer sx={{ maxHeight: 600 }}>
+                <TableContainer tabIndex={0} aria-label="Cluster events table" sx={{ maxHeight: 600 }}>
                   <Table size="small" stickyHeader>
                     <TableHead>
                       <TableRow>

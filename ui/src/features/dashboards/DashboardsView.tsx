@@ -49,6 +49,13 @@ import { DashboardDialogs } from './DashboardDialogs';
 
 import { usePersesDatasourceApi } from '@/lib/api/datasources';
 import {
+  DEFAULT_EXPLORER_DEFAULTS,
+  LOGS_PREFS_UPDATED_EVENT,
+  fetchExplorerDefaultsConfig,
+  getLocalExplorerDefaults,
+  loadLogsExplorerPrefs,
+} from '@/lib/api/explorerDefaults';
+import {
   addDashboardToFolderItems,
   collectFolderDashboardNames,
   createFolder,
@@ -86,6 +93,7 @@ export function DashboardsView({
   isFullscreen = false,
   onToggleFullscreen,
   defaultProject = '',
+  workspaceScopeKey = '',
   canCreateProject = true,
   canDeleteProject = () => true,
   canManageDashboards = () => true,
@@ -99,6 +107,7 @@ export function DashboardsView({
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
   defaultProject?: string;
+  workspaceScopeKey?: string;
   canCreateProject?: boolean;
   canDeleteProject?: (project?: string) => boolean;
   canManageDashboards?: (project?: string) => boolean;
@@ -146,6 +155,38 @@ export function DashboardsView({
     }
     prevHasDeepLinkRef.current = hasDeepLink;
   }, [isEmbed, embedProject, embedDashboard]);
+
+  useEffect(() => {
+    if (isEmbed || (embedProject && embedDashboard)) return;
+    if (!defaultProject) return;
+    setSelectedProject(defaultProject);
+    setExpandedProjects((prev) => (prev[defaultProject] ? prev : { ...prev, [defaultProject]: true }));
+  }, [defaultProject, isEmbed, embedProject, embedDashboard]);
+
+  const { data: clusterExplorerDefaults = DEFAULT_EXPLORER_DEFAULTS } = useQuery({
+    queryKey: queryKeys.explorerDefaultsConfig,
+    queryFn: fetchExplorerDefaultsConfig,
+    staleTime: 60_000,
+  });
+
+  const [useUtcPreference, setUseUtcPreference] = useState<boolean>(
+    () => loadLogsExplorerPrefs(undefined, getLocalExplorerDefaults()).useUtc,
+  );
+
+  useEffect(() => {
+    const syncTimezonePref = () => {
+      setUseUtcPreference(loadLogsExplorerPrefs(undefined, clusterExplorerDefaults).useUtc);
+    };
+    syncTimezonePref();
+    window.addEventListener(LOGS_PREFS_UPDATED_EVENT, syncTimezonePref);
+    window.addEventListener('storage', syncTimezonePref);
+    return () => {
+      window.removeEventListener(LOGS_PREFS_UPDATED_EVENT, syncTimezonePref);
+      window.removeEventListener('storage', syncTimezonePref);
+    };
+  }, [clusterExplorerDefaults]);
+
+  const userPreferenceTimezone = useUtcPreference ? 'UTC' : 'local';
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'warning' | 'error'; text: string } | null>(null);
 
   // Share & Embed modal state
@@ -1092,7 +1133,7 @@ export function DashboardsView({
             </Stack>
           </Box>
 
-          <TableContainer sx={{ flex: 1, overflowX: 'auto' }}>
+          <TableContainer tabIndex={0} aria-label="Projects and dashboards table" sx={{ flex: 1, overflowX: 'auto' }}>
             <Table size="small" stickyHeader sx={{ minWidth: 860 }}>
               <TableHead>
                 <TableRow>
@@ -1138,7 +1179,14 @@ export function DashboardsView({
                           }}
                         >
                           <TableCell>
-                            <IconButton size="small" onClick={(e) => { e.stopPropagation(); toggleProjectExpand(pName); }}>
+                            <IconButton
+                              size="small"
+                              aria-label={isExpanded ? `Collapse project ${pName}` : `Expand project ${pName}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleProjectExpand(pName);
+                              }}
+                            >
                               {isExpanded ? <ChevronDown fontSize="small" /> : <ChevronRight fontSize="small" />}
                             </IconButton>
                           </TableCell>
@@ -1336,6 +1384,7 @@ export function DashboardsView({
                                         <Stack direction="row" spacing={1} alignItems="center">
                                           <IconButton
                                             size="small"
+                                            aria-label={fExpanded ? `Collapse folder ${fName}` : `Expand folder ${fName}`}
                                             onClick={(e) => {
                                               e.stopPropagation();
                                               setExpandedFolders((prev) => ({ ...prev, [fKey]: !fExpanded }));
@@ -1522,6 +1571,20 @@ export function DashboardsView({
               alignItems: 'center',
               background: 'transparent',
             },
+            // Avoid double outer/inner horizontal padding when App.tsx <main> already applies outer padding
+            ...(!isEmbed && !isFullscreen
+              ? {
+                  '& [data-testid="dashboard-toolbar"] > .MuiBox-root': {
+                    px: 0,
+                  },
+                  '& [data-testid="dashboard-toolbar"] > .MuiBox-root:first-of-type': {
+                    pt: 0,
+                  },
+                  '& [data-testid="dashboard-toolbar"] + .MuiBox-root': {
+                    px: 0,
+                  },
+                }
+              : {}),
             // In embed mode:
             // - ?bare=1 hides the entire DashboardToolbar so only the chart/dashboard renders.
             // - Standard embed hides the title + Edit button row and any empty variable bar
@@ -1546,9 +1609,10 @@ export function DashboardsView({
         >
           <ErrorBoundary FallbackComponent={ErrorAlert}>
             <ViewDashboard
-              key={`${displayedDashboard.metadata.project}/${displayedDashboard.metadata.name}/${embedPanelKey}`}
+              key={`${displayedDashboard.metadata.project}/${displayedDashboard.metadata.name}/${embedPanelKey}/${workspaceScopeKey || 'default'}`}
                     dashboardResource={displayedDashboard}
                     datasourceApi={datasourceApi}
+                    userPreferenceTimezone={userPreferenceTimezone}
                     dashboardTitleComponent={
                       isEmbed ? undefined : (
                         <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>

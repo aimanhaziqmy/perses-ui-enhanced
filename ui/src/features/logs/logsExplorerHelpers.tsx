@@ -2,6 +2,7 @@ import { Box } from '@mui/material';
 
 import type { LogLevel, VictoriaLogHitBucket } from '@/lib/api/logs';
 import { formatBucketTimeLabel } from '@/lib/api/logs';
+import { SEVERITY_TOKENS } from '@/theme/persesTheme';
 import type { NormalizedLogEntry } from './api/logDatasource';
 
 export type { LogsExplorerPrefs } from '@/lib/api/explorerDefaults';
@@ -35,12 +36,19 @@ export const TIME_RANGES = [
   { label: 'Last 24 hours', minutes: 1440 },
 ];
 
-export const LEVEL_META: Record<LogLevel, { label: string; short: string; color: string }> = {
-  error: { label: 'Error', short: 'ERR', color: '#EF4444' },
-  warning: { label: 'Warning', short: 'WARN', color: '#F59E0B' },
-  info: { label: 'Info', short: 'INFO', color: '#3B82F6' },
-  debug: { label: 'Debug', short: 'DBG', color: '#8B5CF6' },
-  other: { label: 'Other', short: 'OTHER', color: '#64748B' },
+export interface LogLevelMeta {
+  label: string;
+  short: string;
+  color: string;
+  contrastText: string;
+}
+
+export const LEVEL_META: Record<LogLevel, LogLevelMeta> = {
+  error: { label: 'Error', short: 'ERR', ...SEVERITY_TOKENS.error },
+  warning: { label: 'Warning', short: 'WARN', ...SEVERITY_TOKENS.warning },
+  info: { label: 'Info', short: 'INFO', ...SEVERITY_TOKENS.info },
+  debug: { label: 'Debug', short: 'DBG', ...SEVERITY_TOKENS.debug },
+  other: { label: 'Other', short: 'OTHER', ...SEVERITY_TOKENS.other },
 };
 
 export function formatCompactTs(ts: string, useUtc = false): string {
@@ -126,7 +134,7 @@ export function LevelBadge({ level }: { level: LogLevel }) {
         fontWeight: 700,
         fontFamily: 'monospace',
         letterSpacing: '0.03em',
-        color: '#FFFFFF',
+        color: meta.contrastText,
         bgcolor: meta.color,
         minWidth: 46,
         lineHeight: 1.4,

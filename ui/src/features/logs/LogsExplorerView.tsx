@@ -1035,6 +1035,7 @@ export function LogsExplorerView({
             <VictoriaLogsBrandIcon size={16} />
             <FormControl size="small" sx={{ minWidth: 185 }}>
               <Select
+                SelectDisplayProps={{ 'aria-label': 'VictoriaLogs datasource' }}
                 value={selectedTargetKey}
                 onChange={(e) => {
                   setSelectedTargetKey(e.target.value);
@@ -1062,6 +1063,7 @@ export function LogsExplorerView({
             {presetCollections.length > 0 && (
               <FormControl size="small" sx={{ minWidth: 145 }}>
                 <Select
+                  SelectDisplayProps={{ 'aria-label': 'Preset collection' }}
                   value={effectiveSelectedCollection}
                   onChange={(e) => setSelectedCollection(e.target.value)}
                   sx={{ height: 24, fontSize: 11.5 }}
@@ -1182,6 +1184,7 @@ export function LogsExplorerView({
 
             <FormControl size="small" sx={{ minWidth: 160 }}>
               <Select
+                SelectDisplayProps={{ 'aria-label': 'Time range' }}
                 value={activeTab.rangeMinutes}
                 onChange={(e) => {
                   updateActiveTab({
@@ -1267,7 +1270,7 @@ export function LogsExplorerView({
                     width: 8,
                     height: 8,
                     borderRadius: '50%',
-                    bgcolor: liveMode ? '#FFFFFF' : '#22C55E',
+                    bgcolor: liveMode ? muiTheme.palette.success.contrastText : muiTheme.palette.success.main,
                     ...(liveMode && {
                       '@keyframes livePulse': {
                         '0%, 100%': { opacity: 1, transform: 'scale(1)' },
@@ -1343,7 +1346,7 @@ export function LogsExplorerView({
                         width: 8,
                         height: 8,
                         borderRadius: '50%',
-                        bgcolor: active ? '#FFFFFF' : meta.color,
+                        bgcolor: active ? meta.contrastText : meta.color,
                         ml: 0.75,
                       }}
                     />
@@ -1352,7 +1355,7 @@ export function LogsExplorerView({
                     height: 22,
                     fontSize: 11.5,
                     bgcolor: active ? meta.color : undefined,
-                    color: active ? '#FFFFFF' : undefined,
+                    color: active ? meta.contrastText : undefined,
                     borderColor: active ? meta.color : undefined,
                     '&:hover': active ? { bgcolor: meta.color } : undefined,
                   }}
@@ -1918,7 +1921,7 @@ export function LogsExplorerView({
             </Table>
           </TableContainer>
         ) : (
-          <TableContainer sx={{ maxHeight: 580, flex: 1, overflowX: 'auto' }}>
+          <TableContainer tabIndex={0} aria-label="Log records table" sx={{ maxHeight: 580, flex: 1, overflowX: 'auto' }}>
             <Table size="small" stickyHeader sx={{ tableLayout: 'fixed', minWidth: '100%' }}>
               <TableHead>
                 <TableRow>

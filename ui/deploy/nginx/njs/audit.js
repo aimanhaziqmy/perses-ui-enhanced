@@ -394,9 +394,9 @@ function hasExactMatcher(inner, matcher) {
       continue;
     }
     if (inner.slice(i, i + matcher.length) === matcher) {
-      var prevOk = i === 0 || /[\s,{]/.test(inner[i - 1]);
+      var prevOk = i === 0 || /[\s,{(]/.test(inner[i - 1]);
       var nextIdx = i + matcher.length;
-      var nextOk = nextIdx === inner.length || /[\s,}]/.test(inner[nextIdx]);
+      var nextOk = nextIdx === inner.length || /[\s,})]/.test(inner[nextIdx]);
       if (prevOk && nextOk) return true;
     }
     i++;
@@ -546,6 +546,260 @@ function appendParam(params, key, val) {
   }
 }
 
+function escapeTempoString(s) {
+  return String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function buildTempoNamespaceTraceQLMatcher(nsList) {
+  if (nsList.length === 1) {
+    return 'k8s.namespace.name="' + escapeTempoString(nsList[0]) + '"';
+  }
+  return 'k8s.namespace.name=~"^(' + nsList.map(escapeRegexLiteral).join('|') + ')$"';
+}
+
+function parseTempoTags(rawTags) {
+  var trimmed = String(rawTags || '').trim();
+  if (!trimmed) {
+    return [];
+  }
+  var tokens = [];
+  var current = '';
+  var quote = null;
+  var escaped = false;
+  for (var i = 0; i < trimmed.length; i++) {
+    var ch = trimmed[i];
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      current += ch;
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current) {
+    tokens.push(current);
+  }
+
+  var out = [];
+  for (var j = 0; j < tokens.length; j++) {
+    var tok = tokens[j];
+    var eqIdx = tok.indexOf('=');
+    if (eqIdx <= 0) {
+      out.push({ raw: tok, key: '', value: '', wasQuoted: false });
+      continue;
+    }
+    var key = tok.slice(0, eqIdx).trim();
+    var rawVal = tok.slice(eqIdx + 1).trim();
+    var wasQuoted = false;
+    var val = rawVal;
+    if (
+      (rawVal.length >= 2 && rawVal[0] === '"' && rawVal[rawVal.length - 1] === '"') ||
+      (rawVal.length >= 2 && rawVal[0] === "'" && rawVal[rawVal.length - 1] === "'")
+    ) {
+      wasQuoted = true;
+      val = rawVal.slice(1, -1).replace(/\\(.)/g, '$1');
+    }
+    out.push({ raw: tok, key: key, value: val, wasQuoted: wasQuoted });
+  }
+  return out;
+}
+
+function tempoTagsToTraceQLTerms(entries) {
+  var terms = [];
+  for (var i = 0; i < entries.length; i++) {
+    var e = entries[i];
+    if (!e.key) {
+      continue;
+    }
+    if (e.wasQuoted) {
+      terms.push(e.key + '="' + escapeTempoString(e.value) + '"');
+    } else if (e.value === 'true' || e.value === 'false' || /^-?\d+(\.\d+)?$/.test(e.value)) {
+      terms.push(e.key + '=' + e.value);
+    } else {
+      terms.push(e.key + '="' + escapeTempoString(e.value) + '"');
+    }
+  }
+  return terms;
+}
+
+function hasUnquotedOrOrNegation(inner) {
+  var i = 0;
+  var depthQuote = null;
+  while (i < inner.length) {
+    var ch = inner[i];
+    if (depthQuote) {
+      if (ch === '\\' && depthQuote !== '`') {
+        i += 2;
+        continue;
+      }
+      if (ch === depthQuote) {
+        depthQuote = null;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      depthQuote = ch;
+      i++;
+      continue;
+    }
+    if (ch === '|' && inner[i + 1] === '|') {
+      return true;
+    }
+    if (ch === '!' && inner[i + 1] !== '=' && inner[i + 1] !== '~') {
+      return true;
+    }
+    i++;
+  }
+  return false;
+}
+
+function isTraceQLBlockAlreadyScoped(inner, nsList, exactMatcher) {
+  if (hasUnquotedOrOrNegation(inner)) {
+    return false;
+  }
+  if (hasExactMatcher(inner, exactMatcher)) {
+    return true;
+  }
+  var i = 0;
+  var len = inner.length;
+  var depthQuote = null;
+  var foundAllowedEq = false;
+  var targetAttr = 'k8s.namespace.name';
+  while (i < len) {
+    var ch = inner[i];
+    if (depthQuote) {
+      if (ch === '\\' && depthQuote !== '`') {
+        i += 2;
+        continue;
+      }
+      if (ch === depthQuote) {
+        depthQuote = null;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      depthQuote = ch;
+      i++;
+      continue;
+    }
+    if (inner.slice(i, i + targetAttr.length) === targetAttr) {
+      var prevOk = i === 0 || /[\s(&.]/.test(inner[i - 1]);
+      var afterKey = i + targetAttr.length;
+      if (prevOk && (afterKey === len || /[\s=!~]/.test(inner[afterKey]))) {
+        var k = afterKey;
+        while (k < len && /\s/.test(inner[k])) {
+          k++;
+        }
+        if (inner[k] === '=' && inner[k + 1] !== '~') {
+          k++;
+          while (k < len && /\s/.test(inner[k])) {
+            k++;
+          }
+          if (inner[k] === '"' || inner[k] === "'") {
+            var qEnd = readBalancedQuoted(inner, k);
+            var rawVal = inner.slice(k + 1, qEnd - 1).replace(/\\(.)/g, '$1');
+            if (nsList.indexOf(rawVal) === -1) {
+              return false;
+            }
+            foundAllowedEq = true;
+            i = qEnd;
+            continue;
+          }
+        }
+        return false;
+      }
+    }
+    i++;
+  }
+  return foundAllowedEq;
+}
+
+function injectTraceQLNamespaceFilter(rawQ, nsList) {
+  var matcher = buildTempoNamespaceTraceQLMatcher(nsList);
+  var trimmed = String(rawQ || '').trim();
+  if (!trimmed || trimmed === '{}') {
+    return '{' + matcher + '}';
+  }
+
+  var out = '';
+  var i = 0;
+  var len = trimmed.length;
+  var blockCount = 0;
+
+  while (i < len) {
+    var ch = trimmed[i];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      var qEnd = readBalancedQuoted(trimmed, i);
+      out += trimmed.slice(i, qEnd);
+      i = qEnd;
+      continue;
+    }
+    if (ch === '|') {
+      out += trimmed.slice(i);
+      break;
+    }
+    if (ch === '{') {
+      blockCount++;
+      var j = i + 1;
+      while (j < len && trimmed[j] !== '}') {
+        if (trimmed[j] === '"' || trimmed[j] === "'" || trimmed[j] === '`') {
+          j = readBalancedQuoted(trimmed, j);
+          continue;
+        }
+        j++;
+      }
+      var hasClose = j < len && trimmed[j] === '}';
+      var inner = trimmed.slice(i + 1, j);
+      if (isTraceQLBlockAlreadyScoped(inner, nsList, matcher)) {
+        out += trimmed.slice(i, hasClose ? j + 1 : j);
+      } else {
+        var cleanInner = inner.trim();
+        if (!cleanInner) {
+          out += '{' + matcher + '}';
+        } else if (hasUnquotedOrOrNegation(cleanInner)) {
+          out += '{(' + cleanInner + ') && ' + matcher + '}';
+        } else {
+          out += '{' + cleanInner + ' && ' + matcher + '}';
+        }
+      }
+      i = hasClose ? j + 1 : j;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+
+  if (blockCount === 0) {
+    return trimmed[0] === '|' ? '{' + matcher + '} ' + trimmed : '{' + matcher + '}';
+  }
+  return out;
+}
+
 function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
   var qIdx = uri.indexOf('?');
   var path = qIdx === -1 ? uri : uri.slice(0, qIdx);
@@ -573,6 +827,7 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
   var isJaegerV2Traces = path.endsWith('/api/traces');
   var isJaegerV3Traces = path.endsWith('/api/v3/traces');
   var isTempoSearch = path.endsWith('/api/search');
+  var isTempoTagValues = /\/api\/(?:v2\/)?search\/tag\/[^/]+\/values$/.test(path);
   var isTraceServices = path.endsWith('/api/services') || path.endsWith('/api/v3/services');
 
   var nextBody = body;
@@ -649,7 +904,7 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
     }
   }
 
-  if (isJaegerV2Traces && nsList.length === 1) {
+  if (isJaegerV2Traces) {
     var tagMap = {};
     if (params.tags) {
       try {
@@ -661,23 +916,93 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
         tagMap = {};
       }
     }
-    tagMap['k8s.namespace.name'] = nsList[0];
+    var existingJ2Ns = tagMap['k8s.namespace.name'];
+    if (nsList.length === 1) {
+      tagMap['k8s.namespace.name'] = nsList[0];
+    } else if (typeof existingJ2Ns !== 'string' || nsList.indexOf(existingJ2Ns) === -1) {
+      // Jaeger v2 tags JSON only accepts exact literal tag strings (no regex/OR), so fail closed
+      // to an allowed namespace if the client omitted or specified a disallowed namespace.
+      tagMap['k8s.namespace.name'] = nsList[0];
+    }
     params.tags = JSON.stringify(tagMap);
   }
 
-  if (isJaegerV3Traces && nsList.length === 1) {
-    params['query.attributes[k8s.namespace.name]'] = nsList[0];
+  if (isJaegerV3Traces) {
+    var existingJ3Raw = params['query.attributes[k8s.namespace.name]'];
+    var existingJ3Ns = Array.isArray(existingJ3Raw) ? existingJ3Raw[0] : existingJ3Raw;
+    if (nsList.length === 1) {
+      params['query.attributes[k8s.namespace.name]'] = nsList[0];
+    } else if (typeof existingJ3Ns !== 'string' || nsList.indexOf(existingJ3Ns) === -1) {
+      params['query.attributes[k8s.namespace.name]'] = nsList[0];
+    } else {
+      params['query.attributes[k8s.namespace.name]'] = existingJ3Ns;
+    }
   }
 
-  if (isTempoSearch && nsList.length === 1) {
-    var existingTempoTags = String(Array.isArray(params.tags) ? params.tags[0] : params.tags || '').trim();
-    var escapedTempoNs = nsList[0].replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    var nsTag = 'k8s.namespace.name="' + escapedTempoNs + '"';
-    params.tags = existingTempoTags ? existingTempoTags + ' ' + nsTag : nsTag;
+  if (isTempoSearch) {
+    if (params.q !== undefined) {
+      var rawTempoQ = Array.isArray(params.q) ? params.q[0] : params.q;
+      params.q = injectTraceQLNamespaceFilter(rawTempoQ, nsList);
+      delete params.tags;
+    } else {
+      var existingTempoTags = String(
+        Array.isArray(params.tags) ? params.tags.join(' ') : params.tags || '',
+      ).trim();
+      var tagEntries = parseTempoTags(existingTempoTags);
+      var nsTagValues = [];
+      var otherTagEntries = [];
+      for (var tIdx = 0; tIdx < tagEntries.length; tIdx++) {
+        if (tagEntries[tIdx].key === 'k8s.namespace.name') {
+          nsTagValues.push(tagEntries[tIdx].value);
+        } else {
+          otherTagEntries.push(tagEntries[tIdx]);
+        }
+      }
+      var allClientNsAllowed = nsTagValues.length > 0;
+      for (var nIdx = 0; nIdx < nsTagValues.length; nIdx++) {
+        if (nsList.indexOf(nsTagValues[nIdx]) === -1) {
+          allClientNsAllowed = false;
+          break;
+        }
+      }
+
+      if (allClientNsAllowed) {
+        // Client already restricts k8s.namespace.name to an allowed subset; avoid duplicating it
+        // and collapse any duplicate `tags` array into a single validated query param.
+        params.tags = existingTempoTags;
+      } else if (nsList.length === 1) {
+        var singleTerms = [];
+        for (var oIdx = 0; oIdx < otherTagEntries.length; oIdx++) {
+          if (otherTagEntries[oIdx].raw) {
+            singleTerms.push(otherTagEntries[oIdx].raw);
+          }
+        }
+        singleTerms.push('k8s.namespace.name="' + escapeTempoString(nsList[0]) + '"');
+        params.tags = singleTerms.join(' ');
+      } else {
+        // Tempo legacy `tags` param does not support regex; promote to TraceQL `q` with regex matcher.
+        var traceQlTerms = tempoTagsToTraceQLTerms(otherTagEntries);
+        traceQlTerms.push(buildTempoNamespaceTraceQLMatcher(nsList));
+        params.q = '{' + traceQlTerms.join(' && ') + '}';
+        delete params.tags;
+      }
+    }
   }
 
-  if (isTraceServices && nsList.length === 1) {
-    params.namespace = nsList[0];
+  if (isTempoTagValues) {
+    var rawTagValQ = params.q !== undefined ? (Array.isArray(params.q) ? params.q[0] : params.q) : '{}';
+    params.q = injectTraceQLNamespaceFilter(rawTagValQ, nsList);
+  }
+
+  if (isTraceServices) {
+    var existingSvcNs = Array.isArray(params.namespace) ? params.namespace[0] : params.namespace;
+    if (nsList.length === 1) {
+      params.namespace = nsList[0];
+    } else if (typeof existingSvcNs !== 'string' || nsList.indexOf(existingSvcNs) === -1) {
+      params.namespace = nsList[0];
+    } else {
+      params.namespace = existingSvcNs;
+    }
   }
 
   var serialized = qs.stringify(params);
@@ -852,8 +1177,33 @@ async function apiV1WithGuestShare(r) {
 }
 
 async function forwardWithNamespaces(r, allowedNamespaces) {
+  var reqUri = (r.variables && r.variables.request_uri) || '';
+  var reqPath = reqUri.split('?')[0];
+  var isUnassigned =
+    !allowedNamespaces ||
+    allowedNamespaces.length === 0 ||
+    (allowedNamespaces.length === 1 && allowedNamespaces[0] === NO_WORKSPACE_SENTINEL);
+
+  // Note on trace-by-ID & operations endpoints in Nginx njs:
+  // - `/api/traces/<traceId>` & `/api/v3/traces/<traceId>` cannot be scoped via query params and
+  //   can exceed Nginx's default `subrequest_output_buffer_size` (4k/8k) if buffered in njs, so
+  //   authorized users stream them via internalRedirect while client `fetchTraceById` enforces
+  //   `traceMatchesNamespaces`. Unassigned users (`NO_WORKSPACE_SENTINEL`) are blocked with 403.
+  // - `/api/services/<svc>/operations` & `/api/v3/operations` have no Jaeger namespace query param.
+  if (
+    isUnassigned &&
+    (reqPath.indexOf('/api/traces/') !== -1 ||
+      reqPath.indexOf('/api/v2/traces/') !== -1 ||
+      reqPath.indexOf('/api/v3/traces/') !== -1 ||
+      /\/api\/services\/[^/]+\/operations$/.test(reqPath) ||
+      reqPath.endsWith('/api/v3/operations'))
+  ) {
+    r.return(403, 'Forbidden');
+    return;
+  }
+
   var rewritten = rewriteProxyTarget(
-    r.variables.request_uri,
+    reqUri,
     r.method,
     r.requestText || '',
     allowedNamespaces,

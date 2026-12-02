@@ -20,6 +20,7 @@ import { DEFAULT_SITE_BRANDING } from '@/lib/api/branding';
 import type { RoleViewPermissionsConfig } from '@/lib/api/viewPermissions';
 import { DEFAULT_ROLE_VIEW_PERMISSIONS } from '@/lib/api/viewPermissions';
 import { PersesLogoMark } from '@/components/ui/BrandIcons';
+import { CollapsibleSidebarCard } from '@/components/ui/CollapsibleSidebarCard';
 import { ExplorerDefaultsCard } from './ExplorerDefaultsCard';
 import { QueryActivityTab } from './QueryActivityTab';
 import { RoleViewPermissionsCard } from './RoleViewPermissionsCard';
@@ -133,37 +134,35 @@ export function SiteSettingsView({
       </Card>
 
       {/* Left Mini Side-Navigation Card (Matches HostsView layout) */}
-      <Card sx={{ width: 224, flexShrink: 0, display: { xs: 'none', md: 'flex' }, flexDirection: 'column' }}>
-        <CardContent sx={{ p: 1.75 }}>
-          <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
-            Site settings
-          </Typography>
-          <Stack spacing={0.5}>
-            {SETTINGS_SECTIONS.map((sec) => {
-              const selected = activeSection === sec.id;
-              return (
-                <Box
-                  key={sec.id}
-                  onClick={() => setActiveSection(sec.id)}
-                  sx={{
-                    px: 1.25,
-                    py: 0.75,
-                    borderRadius: 1,
-                    cursor: 'pointer',
-                    fontSize: 13,
-                    fontWeight: selected ? 600 : 400,
-                    bgcolor: selected ? theme.palette.surface.bgActiveNav : 'transparent',
-                    color: selected ? 'primary.main' : 'text.secondary',
-                    '&:hover': { bgcolor: theme.palette.surface.bgHover },
-                  }}
-                >
-                  {sec.label}
-                </Box>
-              );
-            })}
-          </Stack>
-        </CardContent>
-      </Card>
+      <CollapsibleSidebarCard
+        title="Site settings"
+        storageKey="perses.sidebar.site-settings.open"
+      >
+        <Stack spacing={0.5}>
+          {SETTINGS_SECTIONS.map((sec) => {
+            const selected = activeSection === sec.id;
+            return (
+              <Box
+                key={sec.id}
+                onClick={() => setActiveSection(sec.id)}
+                sx={{
+                  px: 1.25,
+                  py: 0.75,
+                  borderRadius: 1,
+                  cursor: 'pointer',
+                  fontSize: 13,
+                  fontWeight: selected ? 600 : 400,
+                  bgcolor: selected ? theme.palette.surface.bgActiveNav : 'transparent',
+                  color: selected ? 'primary.main' : 'text.secondary',
+                  '&:hover': { bgcolor: theme.palette.surface.bgHover },
+                }}
+              >
+                {sec.label}
+              </Box>
+            );
+          })}
+        </Stack>
+      </CollapsibleSidebarCard>
 
       {/* Right Content Panel */}
       <Box sx={{ flex: 1, minWidth: 0 }}>

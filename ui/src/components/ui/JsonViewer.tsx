@@ -210,7 +210,7 @@ export function JsonViewer({
           )}
         </Stack>
         <Stack direction="row" spacing={0.5} alignItems="center">
-          <Tooltip title="Toggle soft word wrapping">
+          <Tooltip describeChild title="Toggle soft word wrapping">
             <Button
               size="small"
               variant="text"

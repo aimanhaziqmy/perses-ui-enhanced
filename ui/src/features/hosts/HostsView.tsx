@@ -23,7 +23,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { useTheme } from '@mui/material/styles';
+import { alpha, useTheme } from '@mui/material/styles';
 import Refresh from 'mdi-material-ui/Refresh';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
@@ -33,7 +33,10 @@ import { datasourceTargetKey, useDatasourceTargets } from '@/lib/api/datasources
 import type { LiveHostRecord } from '@/lib/api/metrics';
 import { fetchLiveClusterHosts } from '@/lib/api/metrics';
 import { queryKeys } from '@/lib/api/queryKeys';
+import { getThresholdTokens } from '@/theme/persesTheme';
+import type { ThresholdPalette } from '@/theme/surface';
 import { OsBadgeIcon } from '@/components/ui/BrandIcons';
+import { CollapsibleSidebarCard } from '@/components/ui/CollapsibleSidebarCard';
 import {
   MiniHistogramCard,
   PercentRing,
@@ -42,11 +45,11 @@ import {
 } from './HostCharts';
 import { formatBytesIEC, formatDuration, formatPercent } from '@/lib/format/units';
 
-function usageColor(pct: number | null): string {
-  if (pct === null) return '#94A3B8';
-  if (pct >= 80) return '#EF4444';
-  if (pct >= 60) return '#F59E0B';
-  return '#22C55E';
+export function usageColor(pct: number | null, thresholds: ThresholdPalette): string {
+  if (pct === null || !Number.isFinite(pct)) return thresholds.unknown;
+  if (pct >= 80) return thresholds.critical;
+  if (pct >= 60) return thresholds.warning;
+  return thresholds.healthy;
 }
 
 const BUSINESS_GROUPS = [
@@ -60,6 +63,7 @@ const BUSINESS_GROUPS = [
 export function HostsView() {
   const theme = useTheme();
   const mode = theme.palette.mode;
+  const thresholds = theme.palette.thresholds ?? getThresholdTokens(mode);
   const navigate = useNavigate();
 
   const {
@@ -137,8 +141,14 @@ export function HostsView() {
   const alivePct = filteredHosts.length > 0 ? Math.round((aliveCount / filteredHosts.length) * 100) : 0;
   const deadPct = filteredHosts.length > 0 ? 100 - alivePct : 0;
 
-  const memBuckets = useMemo(() => buildUsageHistogram(filteredHosts.map((h) => h.memoryPct)), [filteredHosts]);
-  const cpuBuckets = useMemo(() => buildUsageHistogram(filteredHosts.map((h) => h.cpuPct)), [filteredHosts]);
+  const memBuckets = useMemo(
+    () => buildUsageHistogram(filteredHosts.map((h) => h.memoryPct), thresholds),
+    [filteredHosts, thresholds],
+  );
+  const cpuBuckets = useMemo(
+    () => buildUsageHistogram(filteredHosts.map((h) => h.cpuPct), thresholds),
+    [filteredHosts, thresholds],
+  );
 
   const versionSlices = useMemo(() => {
     const counts = new Map<string, number>();
@@ -146,13 +156,26 @@ export function HostsView() {
       const ver = h.kubeletVersion || 'Unknown';
       counts.set(ver, (counts.get(ver) ?? 0) + 1);
     }
-    const palette = ['#4353FF', '#0EA5E9', '#10B981', '#F59E0B', '#EC4899'];
+    const palette = [
+      theme.palette.primary.main,
+      theme.palette.secondary.main,
+      theme.palette.success.main,
+      theme.palette.warning.main,
+      theme.palette.info.main,
+    ];
     return Array.from(counts.entries()).map(([version, count], idx) => ({
       version,
       count,
       color: palette[idx % palette.length],
     }));
-  }, [filteredHosts]);
+  }, [
+    filteredHosts,
+    theme.palette.info.main,
+    theme.palette.primary.main,
+    theme.palette.secondary.main,
+    theme.palette.success.main,
+    theme.palette.warning.main,
+  ]);
 
   const pagedHosts = useMemo(() => {
     const start = page * rowsPerPage;
@@ -207,78 +230,115 @@ export function HostsView() {
   }
 
   return (
-    <Box sx={{ display: 'flex', gap: 2, alignItems: 'stretch', minHeight: 'calc(100vh - 110px)' }}>
-      {/* Left Preset & Business Groups Panel (Nightingale Hosts pattern) */}
-      <Card sx={{ width: 224, flexShrink: 0, display: { xs: 'none', md: 'flex' }, flexDirection: 'column' }}>
-        <CardContent sx={{ p: 1.75 }}>
-          <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
-            Preset filters
-          </Typography>
-          <Stack spacing={0.5} sx={{ mb: 2 }}>
-            <Box
+    <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, gap: 2, alignItems: 'stretch', minHeight: 'calc(100vh - 110px)' }}>
+      {/* Mobile Preset & Business Group Filter Bar (when CollapsibleSidebarCard is hidden < 900px) */}
+      <Card
+        sx={{
+          display: { xs: 'flex', md: 'none' },
+          alignItems: 'center',
+          gap: 0.75,
+          p: 1,
+          overflowX: 'auto',
+          flexShrink: 0,
+        }}
+      >
+        {BUSINESS_GROUPS.map((group) => {
+          const selected = selectedGroup === group;
+          const label =
+            group === 'All hosts'
+              ? `All hosts (${hosts.length})`
+              : group.replace('Kubernetes Cluster - ', '');
+          return (
+            <Chip
+              key={group}
+              size="small"
+              label={label}
+              clickable
+              color={selected ? 'primary' : 'default'}
+              variant={selected ? 'filled' : 'outlined'}
               onClick={() => {
-                setSelectedGroup('All hosts');
+                setSelectedGroup(group);
                 setPage(0);
               }}
-              sx={{
-                px: 1.25,
-                py: 0.75,
-                borderRadius: 1,
-                cursor: 'pointer',
-                fontSize: 13,
-                fontWeight: selectedGroup === 'All hosts' ? 600 : 400,
-                bgcolor: selectedGroup === 'All hosts' ? theme.palette.surface.bgActiveNav : 'transparent',
-                color: selectedGroup === 'All hosts' ? 'primary.main' : 'text.primary',
-                '&:hover': { bgcolor: theme.palette.surface.bgHover },
-              }}
-            >
-              All hosts ({hosts.length})
-            </Box>
-          </Stack>
-
-          <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
-            Business groups
-          </Typography>
-          <TextField
-            size="small"
-            fullWidth
-            placeholder="Filter groups..."
-            value={groupFilterText}
-            onChange={(e) => setGroupFilterText(e.target.value)}
-            sx={{ mb: 1.25, '& .MuiInputBase-input': { fontSize: 12.5, py: 0.75 } }}
-          />
-          <Stack spacing={0.4}>
-            {visibleGroups
-              .filter((g) => g !== 'All hosts')
-              .map((group) => {
-                const shortLabel = group.replace('Kubernetes Cluster - ', '');
-                const selected = selectedGroup === group;
-                return (
-                  <Box
-                    key={group}
-                    onClick={() => {
-                      setSelectedGroup(group);
-                      setPage(0);
-                    }}
-                    sx={{
-                      px: 1.25,
-                      py: 0.75,
-                      borderRadius: 1,
-                      cursor: 'pointer',
-                      fontSize: 13,
-                      fontWeight: selected ? 600 : 400,
-                      bgcolor: selected ? theme.palette.surface.bgActiveNav : 'transparent',
-                      color: selected ? 'primary.main' : 'text.secondary',
-                      '&:hover': { bgcolor: theme.palette.surface.bgHover },
-                    }}
-                  >
-                    {shortLabel}
-                  </Box>
-                );
-              })}
-          </Stack>
-        </CardContent>
+              sx={{ flexShrink: 0, fontWeight: selected ? 600 : 500 }}
+            />
+          );
+        })}
       </Card>
+
+      {/* Left Preset & Business Groups Panel (Nightingale Hosts pattern) */}
+      <CollapsibleSidebarCard
+        title="Host filters"
+        collapsedLabel={`Filters (${hosts.length})`}
+        storageKey="perses.sidebar.hosts.open"
+      >
+        <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
+          Preset filters
+        </Typography>
+        <Stack spacing={0.5} sx={{ mb: 2 }}>
+          <Box
+            onClick={() => {
+              setSelectedGroup('All hosts');
+              setPage(0);
+            }}
+            sx={{
+              px: 1.25,
+              py: 0.75,
+              borderRadius: 1,
+              cursor: 'pointer',
+              fontSize: 13,
+              fontWeight: selectedGroup === 'All hosts' ? 600 : 400,
+              bgcolor: selectedGroup === 'All hosts' ? theme.palette.surface.bgActiveNav : 'transparent',
+              color: selectedGroup === 'All hosts' ? 'primary.main' : 'text.primary',
+              '&:hover': { bgcolor: theme.palette.surface.bgHover },
+            }}
+          >
+            All hosts ({hosts.length})
+          </Box>
+        </Stack>
+
+        <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
+          Business groups
+        </Typography>
+        <TextField
+          size="small"
+          fullWidth
+          placeholder="Filter groups..."
+          value={groupFilterText}
+          onChange={(e) => setGroupFilterText(e.target.value)}
+          sx={{ mb: 1.25, '& .MuiInputBase-input': { fontSize: 12.5, py: 0.75 } }}
+        />
+        <Stack spacing={0.4}>
+          {visibleGroups
+            .filter((g) => g !== 'All hosts')
+            .map((group) => {
+              const shortLabel = group.replace('Kubernetes Cluster - ', '');
+              const selected = selectedGroup === group;
+              return (
+                <Box
+                  key={group}
+                  onClick={() => {
+                    setSelectedGroup(group);
+                    setPage(0);
+                  }}
+                  sx={{
+                    px: 1.25,
+                    py: 0.75,
+                    borderRadius: 1,
+                    cursor: 'pointer',
+                    fontSize: 13,
+                    fontWeight: selected ? 600 : 400,
+                    bgcolor: selected ? theme.palette.surface.bgActiveNav : 'transparent',
+                    color: selected ? 'primary.main' : 'text.secondary',
+                    '&:hover': { bgcolor: theme.palette.surface.bgHover },
+                  }}
+                >
+                  {shortLabel}
+                </Box>
+              );
+            })}
+        </Stack>
+      </CollapsibleSidebarCard>
 
       {/* Main Content Area */}
       <Stack spacing={2} sx={{ flex: 1, minWidth: 0 }}>
@@ -325,7 +385,7 @@ export function HostsView() {
                           {aliveCount}
                         </Typography>
                       </Box>
-                      <PercentRing pct={alivePct} color="#22C55E" label={`${alivePct}%`} />
+                      <PercentRing pct={alivePct} color={thresholds.healthy} label={`${alivePct}%`} />
                     </Stack>
 
                     <Stack
@@ -349,7 +409,7 @@ export function HostsView() {
                       </Box>
                       <PercentRing
                         pct={deadPct}
-                        color={deadCount > 0 ? '#EF4444' : '#94A3B8'}
+                        color={deadCount > 0 ? thresholds.critical : thresholds.unknown}
                         label={`${deadPct}%`}
                       />
                     </Stack>
@@ -396,6 +456,7 @@ export function HostsView() {
             <Stack direction="row" spacing={1} alignItems="center" sx={{ flex: 1, minWidth: 260 }}>
               <IconButton
                 size="small"
+                aria-label="Refresh hosts"
                 onClick={() => void refetch()}
                 disabled={isFetching}
                 sx={{ border: `1px solid ${theme.palette.surface.borderSubtle}`, borderRadius: 1 }}
@@ -417,7 +478,11 @@ export function HostsView() {
             <Stack direction="row" spacing={1} alignItems="center">
               {promTargets.length > 1 && (
                 <FormControl size="small" sx={{ minWidth: 180 }}>
-                  <Select value={selectedTargetKey} onChange={(e) => setSelectedTargetKey(e.target.value)}>
+                  <Select
+                    SelectDisplayProps={{ 'aria-label': 'Prometheus datasource' }}
+                    value={selectedTargetKey}
+                    onChange={(e) => setSelectedTargetKey(e.target.value)}
+                  >
                     {promTargets.map((t) => (
                       <MenuItem key={datasourceTargetKey(t)} value={datasourceTargetKey(t)}>
                         {t.displayName} ({t.scope === 'global' ? 'Global' : t.project})
@@ -435,7 +500,7 @@ export function HostsView() {
             </Stack>
           </Box>
 
-          <TableContainer sx={{ flex: 1, overflowX: 'auto' }}>
+          <TableContainer tabIndex={0} aria-label="Cluster hosts table" sx={{ flex: 1, overflowX: 'auto' }}>
             <Table size="small" stickyHeader sx={{ minWidth: 1080 }}>
               <TableHead>
                 <TableRow>
@@ -488,13 +553,15 @@ export function HostsView() {
                             fontSize: 11.5,
                             fontWeight: 600,
                             bgcolor: host.online
+                              ? alpha(theme.palette.success.main, mode === 'light' ? 0.12 : 0.16)
+                              : alpha(theme.palette.error.main, mode === 'light' ? 0.12 : 0.16),
+                            color: host.online
                               ? mode === 'light'
-                                ? '#DCFCE7'
-                                : 'rgba(34, 197, 94, 0.16)'
+                                ? theme.palette.success.dark
+                                : theme.palette.success.main
                               : mode === 'light'
-                                ? '#FEE2E2'
-                                : 'rgba(239, 68, 68, 0.16)',
-                            color: host.online ? '#16A34A' : '#EF4444',
+                                ? theme.palette.error.dark
+                                : theme.palette.error.main,
                           }}
                         />
                       </TableCell>
@@ -506,8 +573,8 @@ export function HostsView() {
                           sx={{
                             height: 22,
                             fontSize: 11.5,
-                            bgcolor: mode === 'light' ? '#ECFDF5' : 'rgba(16, 185, 129, 0.14)',
-                            color: mode === 'light' ? '#15803D' : '#34D399',
+                            bgcolor: alpha(theme.palette.success.main, mode === 'light' ? 0.1 : 0.14),
+                            color: mode === 'light' ? theme.palette.success.dark : theme.palette.success.light,
                           }}
                         />
                       </TableCell>
@@ -536,8 +603,8 @@ export function HostsView() {
                               sx={{
                                 height: 20,
                                 fontSize: 11,
-                                bgcolor: mode === 'light' ? '#EEF2FF' : 'rgba(99, 102, 241, 0.16)',
-                                color: mode === 'light' ? '#4338CA' : '#A5B4FC',
+                                bgcolor: alpha(theme.palette.primary.main, mode === 'light' ? 0.1 : 0.16),
+                                color: mode === 'light' ? theme.palette.primary.dark : theme.palette.primary.light,
                               }}
                             />
                           ))}
@@ -546,7 +613,14 @@ export function HostsView() {
 
                       <TableCell sx={{ whiteSpace: 'nowrap' }}>
                         <Stack direction="row" spacing={0.75} alignItems="center">
-                          <Box sx={{ width: 3, height: 14, borderRadius: 1, bgcolor: host.online ? '#22C55E' : '#EF4444' }} />
+                          <Box
+                            sx={{
+                              width: 3,
+                              height: 14,
+                              borderRadius: 1,
+                              bgcolor: host.online ? thresholds.healthy : thresholds.critical,
+                            }}
+                          />
                           <Typography variant="caption" color="text.secondary">
                             Just now
                           </Typography>
@@ -569,13 +643,14 @@ export function HostsView() {
                             <LinearProgress
                               variant="determinate"
                               value={host.memoryPct}
+                              aria-label={`Memory usage ${formatPercent(host.memoryPct)}`}
                               sx={{
                                 height: 4,
                                 borderRadius: 2,
                                 mt: 0.4,
                                 bgcolor: theme.palette.surface.bgSubtle,
                                 '& .MuiLinearProgress-bar': {
-                                  bgcolor: usageColor(host.memoryPct),
+                                  bgcolor: usageColor(host.memoryPct, thresholds),
                                 },
                               }}
                             />
@@ -596,13 +671,14 @@ export function HostsView() {
                             <LinearProgress
                               variant="determinate"
                               value={host.cpuPct}
+                              aria-label={`CPU usage ${formatPercent(host.cpuPct)}`}
                               sx={{
                                 height: 4,
                                 borderRadius: 2,
                                 mt: 0.4,
                                 bgcolor: theme.palette.surface.bgSubtle,
                                 '& .MuiLinearProgress-bar': {
-                                  bgcolor: usageColor(host.cpuPct),
+                                  bgcolor: usageColor(host.cpuPct, thresholds),
                                 },
                               }}
                             />
@@ -616,7 +692,7 @@ export function HostsView() {
 
                       <TableCell sx={{ whiteSpace: 'nowrap' }}>
                         <Stack direction="row" spacing={0.75} alignItems="center">
-                          <Box sx={{ width: 3, height: 14, borderRadius: 1, bgcolor: '#22C55E' }} />
+                          <Box sx={{ width: 3, height: 14, borderRadius: 1, bgcolor: thresholds.healthy }} />
                           <Typography variant="caption" fontWeight={500}>
                             {formatDuration(host.uptimeSeconds, 's')}
                           </Typography>

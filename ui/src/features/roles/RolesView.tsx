@@ -274,6 +274,7 @@ export function RolesView() {
             {tab === 'project' && (
               <FormControl size="small" sx={{ minWidth: 180 }}>
                 <Select
+                  SelectDisplayProps={{ 'aria-label': 'Select project' }}
                   value={selectedProject}
                   displayEmpty
                   onChange={(e) => setSelectedProject(e.target.value)}
@@ -316,7 +317,7 @@ export function RolesView() {
         ) : activeLoading ? (
           <ViewLoadingState message="Loading roles..." />
         ) : (
-          <TableContainer>
+          <TableContainer tabIndex={0} aria-label="Roles table">
             <Table size="small">
               <TableHead>
                 <TableRow>
@@ -362,12 +363,17 @@ export function RolesView() {
                         {formatIso(role.metadata.updatedAt)}
                       </TableCell>
                       <TableCell align="right">
-                        <IconButton size="small" onClick={() => openEditRole(tab, role)}>
+                        <IconButton
+                          size="small"
+                          aria-label={`Edit role ${role.metadata.name}`}
+                          onClick={() => openEditRole(tab, role)}
+                        >
                           <PencilOutline fontSize="small" />
                         </IconButton>
                         <IconButton
                           size="small"
                           color="error"
+                          aria-label={`Delete role ${role.metadata.name}`}
                           onClick={() =>
                             setDeleteTarget({
                               scope: tab,
@@ -414,8 +420,9 @@ export function RolesView() {
               {form.permissions.map((perm, idx) => (
                 <Stack key={idx} direction={{ xs: 'column', sm: 'row' }} spacing={1.25} alignItems="center">
                   <FormControl size="small" sx={{ minWidth: 200, flex: 1 }}>
-                    <InputLabel>Actions</InputLabel>
+                    <InputLabel id={`role-actions-label-${idx}`}>Actions</InputLabel>
                     <Select
+                      labelId={`role-actions-label-${idx}`}
                       multiple
                       value={perm.actions}
                       onChange={(e) => {
@@ -440,8 +447,9 @@ export function RolesView() {
                   </FormControl>
 
                   <FormControl size="small" sx={{ minWidth: 260, flex: 1.5 }}>
-                    <InputLabel>Scopes</InputLabel>
+                    <InputLabel id={`role-scopes-label-${idx}`}>Scopes</InputLabel>
                     <Select
+                      labelId={`role-scopes-label-${idx}`}
                       multiple
                       value={perm.scopes}
                       onChange={(e) => {
@@ -468,6 +476,7 @@ export function RolesView() {
                   <IconButton
                     size="small"
                     color="error"
+                    aria-label="Remove permission rule"
                     disabled={form.permissions.length <= 1}
                     onClick={() =>
                       setForm((prev) => ({

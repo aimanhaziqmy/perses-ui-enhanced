@@ -69,6 +69,7 @@ export function EmbedDashboardRoute({
 export interface AppRoutesProps {
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
+  workspaceScopeKey?: string;
   workspaceContext: { project: string; namespace: string };
   logsInitialQuery: string;
   isNamespaceScoped: boolean;
@@ -91,6 +92,7 @@ export interface AppRoutesProps {
 export function AppRoutes({
   isFullscreen,
   onToggleFullscreen,
+  workspaceScopeKey = '',
   workspaceContext,
   logsInitialQuery,
   isNamespaceScoped,
@@ -120,6 +122,7 @@ export function AppRoutes({
               isFullscreen={isFullscreen}
               onToggleFullscreen={onToggleFullscreen}
               defaultProject={workspaceContext.project || undefined}
+              workspaceScopeKey={workspaceScopeKey}
               canCreateProject={capabilities.canCreateProject}
               canDeleteProject={capabilities.canDeleteProject}
               canManageDashboards={capabilities.canManageDashboards}
@@ -136,7 +139,10 @@ export function AppRoutes({
         path="/explore/metrics/*"
         element={
           <RouteView>
-            <ExploreView defaultProject={workspaceContext.project || undefined} />
+            <ExploreView
+              defaultProject={workspaceContext.project || undefined}
+              workspaceScopeKey={workspaceScopeKey}
+            />
           </RouteView>
         }
       />
@@ -163,7 +169,10 @@ export function AppRoutes({
         path="/explore/*"
         element={
           <RouteView>
-            <ExploreView />
+            <ExploreView
+              defaultProject={workspaceContext.project || undefined}
+              workspaceScopeKey={workspaceScopeKey}
+            />
           </RouteView>
         }
       />
@@ -179,6 +188,14 @@ export function AppRoutes({
             ) : (
               <HostsView />
             )}
+          </RouteView>
+        }
+      />
+      <Route
+        path="/alerts/backend/*"
+        element={
+          <RouteView>
+            <AlertRulesView defaultSubTab="backend" canEdit={capabilities.canManageAlertRules} />
           </RouteView>
         }
       />
@@ -209,6 +226,55 @@ export function AppRoutes({
               />
             ) : (
               <DatasourcesView
+                defaultTab="datasources"
+                canManage={capabilities.canManageDatasources}
+                canManageGlobalDatasources={capabilities.canManageGlobalDatasources}
+                canManageSecrets={capabilities.canManageSecrets}
+                canManageGlobalSecrets={capabilities.canManageGlobalSecrets}
+                canManageVariables={capabilities.canManageVariables}
+                canManageGlobalVariables={capabilities.canManageGlobalVariables}
+                isSiteAdmin={isSiteAdmin}
+              />
+            )}
+          </RouteView>
+        }
+      />
+      <Route
+        path="/secrets/*"
+        element={
+          <RouteView>
+            {isNamespaceScoped ? (
+              <ViewForbiddenState
+                description="Cluster secret endpoints are restricted to site administrators."
+                onBack={() => onNavigate('/dashboards')}
+              />
+            ) : (
+              <DatasourcesView
+                defaultTab="secrets"
+                canManage={capabilities.canManageDatasources}
+                canManageGlobalDatasources={capabilities.canManageGlobalDatasources}
+                canManageSecrets={capabilities.canManageSecrets}
+                canManageGlobalSecrets={capabilities.canManageGlobalSecrets}
+                canManageVariables={capabilities.canManageVariables}
+                canManageGlobalVariables={capabilities.canManageGlobalVariables}
+                isSiteAdmin={isSiteAdmin}
+              />
+            )}
+          </RouteView>
+        }
+      />
+      <Route
+        path="/variables/*"
+        element={
+          <RouteView>
+            {isNamespaceScoped ? (
+              <ViewForbiddenState
+                description="Cluster variable endpoints are restricted to site administrators."
+                onBack={() => onNavigate('/dashboards')}
+              />
+            ) : (
+              <DatasourcesView
+                defaultTab="variables"
                 canManage={capabilities.canManageDatasources}
                 canManageGlobalDatasources={capabilities.canManageGlobalDatasources}
                 canManageSecrets={capabilities.canManageSecrets}
@@ -263,7 +329,7 @@ export function AppRoutes({
               <ViewLoadingState message="Checking permissions..." />
             ) : !isSiteAdmin ? (
               <ViewForbiddenState
-                description="Only site administrators can access Site settings."
+                description="Only site administrators can access Site Settings."
                 onBack={() => onNavigate('/dashboards')}
               />
             ) : (
