@@ -1,0 +1,290 @@
+{{- if and .Values.networkPolicy .Values.networkPolicy.enabled }}
+{{- if .Values.subcharts.persesEnabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: perses-ingress-lockdown
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "perses-observability.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: perses
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+      from:
+        {{- if .Values.observabilityUi.enabled }}
+        - podSelector:
+            matchLabels:
+              app: perses-ui-enhanced
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+        {{- if .Values.subcharts.victoriaMetricsEnabled }}
+        - podSelector:
+            matchLabels:
+              app: server
+              app.kubernetes.io/name: victoriaMetrics
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+{{- end }}
+{{- if .Values.subcharts.victoriaMetricsEnabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: victoriametrics-ingress-lockdown
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "perses-observability.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: server
+      app.kubernetes.io/name: victoriaMetrics
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8428
+      from:
+        {{- if .Values.subcharts.persesEnabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: perses
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+        {{- if and .Values.vmalert .Values.vmalert.enabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vmalert
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+{{- end }}
+{{- if .Values.victoriaTraces.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: victoriatraces-ingress-lockdown
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "perses-observability.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: victoria-traces
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ default 10428 .Values.victoriaTraces.service.httpPort }}
+      from:
+        {{- if .Values.subcharts.persesEnabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: perses
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+        {{- if .Values.subcharts.victoriaMetricsEnabled }}
+        - podSelector:
+            matchLabels:
+              app: server
+              app.kubernetes.io/name: victoriaMetrics
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+    - ports:
+        - protocol: TCP
+          port: {{ default 4317 .Values.victoriaTraces.service.otlpGrpcPort }}
+      from:
+        - namespaceSelector: {}
+{{- end }}
+{{- if .Values.jaeger.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: jaeger-ingress-lockdown
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "perses-observability.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: jaeger
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ default 16686 .Values.jaeger.service.queryPort }}
+      from:
+        {{- if .Values.subcharts.persesEnabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: perses
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+        {{- if .Values.subcharts.victoriaMetricsEnabled }}
+        - podSelector:
+            matchLabels:
+              app: server
+              app.kubernetes.io/name: victoriaMetrics
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+    - ports:
+        - protocol: TCP
+          port: {{ default 4317 .Values.jaeger.service.otlpGrpcPort }}
+        - protocol: TCP
+          port: {{ default 4318 .Values.jaeger.service.otlpHttpPort }}
+      from:
+        - namespaceSelector: {}
+{{- end }}
+{{- if .Values.vmauth.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vmauth-ingress-lockdown
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "perses-observability.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: victoria-metrics-auth
+      app.kubernetes.io/instance: vmauth
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8427
+      from:
+        {{- if .Values.subcharts.persesEnabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: perses
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+        {{- if .Values.subcharts.victoriaMetricsEnabled }}
+        - podSelector:
+            matchLabels:
+              app: server
+              app.kubernetes.io/name: victoriaMetrics
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+        {{- if .Values.oauth2Proxy.enabled }}
+        - podSelector:
+            matchLabels:
+              app: oauth2-proxy
+        {{- end }}
+{{- end }}
+{{- if and .Values.vmalert .Values.vmalert.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vmalert-ingress-lockdown
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "perses-observability.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: vmalert
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8880
+      from:
+        {{- if .Values.subcharts.persesEnabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: perses
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+        {{- if .Values.subcharts.victoriaMetricsEnabled }}
+        - podSelector:
+            matchLabels:
+              app: server
+              app.kubernetes.io/name: victoriaMetrics
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+{{- end }}
+{{- if and .Values.alertmanager .Values.alertmanager.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alertmanager-ingress-lockdown
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "perses-observability.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: alertmanager
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 9093
+      from:
+        {{- if and .Values.vmalert .Values.vmalert.enabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vmalert
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+        {{- if .Values.subcharts.persesEnabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: perses
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+        {{- if .Values.subcharts.victoriaMetricsEnabled }}
+        - podSelector:
+            matchLabels:
+              app: server
+              app.kubernetes.io/name: victoriaMetrics
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+{{- end }}
+{{- if .Values.observabilityUi.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: observability-ui-ingress-lockdown
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "perses-observability.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: perses-ui-enhanced
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ default 8080 .Values.observabilityUi.service.port }}
+{{- end }}
+{{- end }}

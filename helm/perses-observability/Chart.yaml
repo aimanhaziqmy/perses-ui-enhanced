@@ -4,6 +4,8 @@ description: Unified Turnkey Umbrella Helm Chart for Kubernetes Observability (V
 type: application
 version: 2.0.0
 appVersion: "0.55.1"
+annotations:
+  licenses: Apache-2.0
 keywords:
   - observability
   - logging

@@ -4,6 +4,11 @@
 nameOverride: ""
 fullnameOverride: ""
 
+security:
+  # Fail-closed guard: Helm rendering rejects default "changeme*" passwords and placeholder encryption keys
+  # unless allowInsecureDefaults is explicitly set to true (for local dev/testing only).
+  allowInsecureDefaults: false
+
 # ------------------------------------------------------------------------------
 # 1. VictoriaLogs Single Server (Core Log Database & VMUI)
 # ------------------------------------------------------------------------------
@@ -101,7 +106,8 @@ eventExporter:
 # ------------------------------------------------------------------------------
 vmauth:
   enabled: true
-  # Set true only when using VictoriaMetrics Enterprise vmauth (enables src_headers & extra_filters)
+  # Commercial license required: VictoriaMetrics Enterprise license is required when enterpriseEnabled is true.
+  # OSS victoriametrics/vmauth ignores src_headers and extra_filters and must keep enterpriseEnabled: false.
   enterpriseEnabled: false
   image:
     repository: victoriametrics/vmauth
@@ -244,7 +250,6 @@ victoriaMetrics:
             scheme: https
             tls_config:
               ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-              insecure_skip_verify: true
             bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
             kubernetes_sd_configs:
               - role: node
@@ -265,7 +270,7 @@ persesAuth:
   # Exact 32-byte AES-256 key; override via --set or ExternalSecret in production
   encryptionKey: "ChangeMePersesAES256SecretKey32B"
   oidcClientId: "perses"
-  oidcClientSecret: "changeme-oidc-client-secret"
+  oidcClientSecret: ""
   # Use a non-colliding bootstrap username (e.g. local-admin) so OIDC users named "admin" do not collide
   nativeAdminUsername: "local-admin"
   nativeAdminPassword: "changeme"
@@ -321,6 +326,10 @@ perses:
       configMap:
         name: perses-provisioning
         defaultMode: 420
+    - name: perses-provisioning-secrets
+      secret:
+        secretName: perses-provisioning-secrets
+        defaultMode: 420
     # Optional custom CA bundle for internal OIDC/Keycloak TLS verification:
     # - name: custom-ca
     #   configMap:
@@ -331,6 +340,9 @@ perses:
       readOnly: true
     - name: perses-provisioning-manifests
       mountPath: /etc/perses/provisioning
+      readOnly: true
+    - name: perses-provisioning-secrets
+      mountPath: /etc/perses/provisioning-secrets
       readOnly: true
     # - name: custom-ca
     #   mountPath: /etc/perses/ca
@@ -356,26 +368,19 @@ perses:
         disable_sign_up: true
         providers:
           enable_native: true
-          # Optional OAuth/OIDC provider example:
+          # Optional OIDC provider example (Keycloak / Okta / Google / Dex):
           # Note: Use client_secret_file (/etc/perses/secrets/client-secret, mounted from perses-auth-secrets)
-          # OR pass PERSES_SECURITY_AUTHENTICATION_PROVIDERS_OAUTH_0_CLIENT_SECRET via envVars — never both.
-          # oauth:
-          #   - slug_id: sso
-          #     name: "SSO Login"
+          # OR pass PERSES_SECURITY_AUTHENTICATION_PROVIDERS_OIDC_0_CLIENT_SECRET via envVars — never both.
+          # oidc:
+          #   - slug_id: keycloak
+          #     name: "Keycloak SSO"
           #     client_id: "perses"
           #     client_secret_file: /etc/perses/secrets/client-secret
           #     scopes: ["openid", "profile", "email"]
-          #     auth_url: "https://sso.example.com/realms/observability/protocol/openid-connect/auth"
-          #     token_url: "https://sso.example.com/realms/observability/protocol/openid-connect/token"
-          #     user_infos_url: "https://sso.example.com/realms/observability/protocol/openid-connect/userinfo"
-          #     redirect_uri: "https://perses.example.com/api/auth/providers/oauth/sso/callback"
+          #     issuer: "https://sso.example.com/realms/observability"
+          #     redirect_uri: "https://perses.example.com/api/auth/providers/oidc/keycloak/callback"
           #     custom_login_property: "preferred_username"
-      authorization:
-        guest_permissions:
-          - actions: ["read"]
-            scopes: ["GlobalVariable"]
-          - actions: ["read"]
-            scopes: ["Project", "Dashboard", "Datasource", "GlobalDatasource", "Variable"]
+      authorization: {}
     frontend:
       explorer:
         enable: true
@@ -387,6 +392,7 @@ perses:
     provisioning:
       folders:
         - /etc/perses/provisioning
+        - /etc/perses/provisioning-secrets
       interval: 10m
 
 # ------------------------------------------------------------------------------
@@ -410,6 +416,10 @@ observabilityUi:
       cpu: 200m
       memory: 256Mi
   nodeSelector: {}
+  trustedProxyCidrs:
+    - 127.0.0.1/32
+    - ::1/128
+    - 10.42.0.0/16
   httpRoute:
     enabled: false
     hostname: "perses.example.com"
@@ -461,9 +471,9 @@ victoriaTraces:
     requests:
       cpu: 100m
       memory: 256Mi
-    limits:
-      cpu: 500m
-      memory: 1Gi
+      limits:
+        cpu: 500m
+        memory: 1Gi
   nodeSelector: {}
 
 # ------------------------------------------------------------------------------
@@ -484,9 +494,9 @@ jaeger:
     requests:
       cpu: 100m
       memory: 256Mi
-    limits:
-      cpu: 500m
-      memory: 1Gi
+      limits:
+        cpu: 500m
+        memory: 1Gi
   nodeSelector: {}
 
 # ------------------------------------------------------------------------------

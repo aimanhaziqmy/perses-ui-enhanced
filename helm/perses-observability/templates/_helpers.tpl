@@ -93,3 +93,56 @@ Service name for vmauth proxy
 {{- end -}}
 {{- end }}
 
+{{/*
+Fail-closed security guard rejecting default changeme* secrets and placeholder keys
+unless security.allowInsecureDefaults is explicitly enabled.
+*/}}
+{{- define "perses-observability.validateSecurityDefaults" -}}
+{{- if not (and .Values.security .Values.security.allowInsecureDefaults) -}}
+  {{- if .Values.subcharts.persesEnabled -}}
+    {{- if not .Values.persesAuth.existingSecret -}}
+      {{- $encKey := default "" .Values.persesAuth.encryptionKey -}}
+      {{- if or (empty $encKey) (contains "changeme" (lower $encKey)) (eq $encKey "ChangeMePersesAES256SecretKey32B") -}}
+        {{- fail "SECURITY ERROR: persesAuth.encryptionKey uses an insecure default. Override it with a random 32-byte key (or set security.allowInsecureDefaults=true for local dev)." -}}
+      {{- end -}}
+      {{- $oidcSec := default "" .Values.persesAuth.oidcClientSecret -}}
+      {{- if contains "changeme" (lower $oidcSec) -}}
+        {{- fail "SECURITY ERROR: persesAuth.oidcClientSecret uses an insecure default. Override it (or set security.allowInsecureDefaults=true for local dev)." -}}
+      {{- end -}}
+    {{- end -}}
+    {{- if .Values.persesProvisioning.bootstrapUsers -}}
+      {{- $adminPw := default "" .Values.persesAuth.nativeAdminPassword -}}
+      {{- if or (empty $adminPw) (contains "changeme" (lower $adminPw)) -}}
+        {{- fail "SECURITY ERROR: persesAuth.nativeAdminPassword uses an insecure default. Override it (or set security.allowInsecureDefaults=true for local dev)." -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if .Values.vmauth.enabled -}}
+    {{- if not .Values.vmauth.existingSecret -}}
+      {{- $vmAdminPw := default "" .Values.vmauth.adminPassword -}}
+      {{- if or (empty $vmAdminPw) (contains "changeme" (lower $vmAdminPw)) -}}
+        {{- fail "SECURITY ERROR: vmauth.adminPassword uses an insecure default. Override it (or set security.allowInsecureDefaults=true for local dev)." -}}
+      {{- end -}}
+      {{- $vmPersesPw := default "" .Values.vmauth.persesPassword -}}
+      {{- if or (empty $vmPersesPw) (contains "changeme" (lower $vmPersesPw)) -}}
+        {{- fail "SECURITY ERROR: vmauth.persesPassword uses an insecure default. Override it (or set security.allowInsecureDefaults=true for local dev)." -}}
+      {{- end -}}
+      {{- $vmFlagsKey := default "" .Values.vmauth.flagsAuthKey -}}
+      {{- if or (empty $vmFlagsKey) (contains "changeme" (lower $vmFlagsKey)) -}}
+        {{- fail "SECURITY ERROR: vmauth.flagsAuthKey uses an insecure default. Override it (or set security.allowInsecureDefaults=true for local dev)." -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if .Values.oauth2Proxy.enabled -}}
+    {{- $oClient := default "" .Values.oauth2Proxy.clientSecret -}}
+    {{- if or (empty $oClient) (contains "changeme" (lower $oClient)) -}}
+      {{- fail "SECURITY ERROR: oauth2Proxy.clientSecret uses an insecure default. Override it (or set security.allowInsecureDefaults=true for local dev)." -}}
+    {{- end -}}
+    {{- $oCookie := default "" .Values.oauth2Proxy.cookieSecret -}}
+    {{- if or (empty $oCookie) (contains "changeme" (lower $oCookie)) (eq $oCookie "0123456789abcdef0123456789abcdef") -}}
+      {{- fail "SECURITY ERROR: oauth2Proxy.cookieSecret uses an insecure default. Override it (or set security.allowInsecureDefaults=true for local dev)." -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- end }}
+

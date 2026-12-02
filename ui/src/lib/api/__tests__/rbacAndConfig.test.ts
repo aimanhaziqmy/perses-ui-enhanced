@@ -56,4 +56,30 @@ describe('RBAC capabilities (M5) and config error propagation (M4)', () => {
       fetchGlobalJsonConfig('cfg', 'k', (r) => r as { ok: boolean }, { ok: false }),
     ).rejects.toThrow();
   });
+
+  it('prefers decoded.usr first in getCurrentPersesUserClaims matching audit.js parseJwtActor', async () => {
+    const toBase64Url = (obj: unknown) =>
+      btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const header = toBase64Url({ alg: 'HS256', typ: 'JWT' });
+    const payload = toBase64Url({
+      usr: 'perses-usr',
+      preferred_username: 'pref-user',
+      username: 'user-name',
+      name: 'Display Name',
+      sub: 'sub-id',
+    });
+
+    vi.stubGlobal('document', {
+      cookie: `jwtPayload=${header}.${payload}`,
+    });
+    vi.resetModules();
+
+    const { getCurrentPersesUserClaims } = await import('@/lib/api/auth');
+    expect(getCurrentPersesUserClaims()).toEqual({
+      username: 'perses-usr',
+      sub: 'sub-id',
+    });
+
+    vi.unstubAllGlobals();
+  });
 });

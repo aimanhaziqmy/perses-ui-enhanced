@@ -42,6 +42,9 @@ spec:
           image: "{{ .Values.observabilityUi.image.repository }}:{{ .Values.observabilityUi.image.tag }}"
           imagePullPolicy: {{ .Values.observabilityUi.image.pullPolicy }}
           {{- if $ws.enabled }}
+          env:
+            - name: WORKSPACE_ISOLATION_ENABLED
+              value: "true"
           command:
             - sh
             - -c
@@ -52,8 +55,6 @@ spec:
                   RAW=$(curl -s --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt --max-time 5 -H "Authorization: Bearer $(cat "$TOKEN_FILE")" "https://kubernetes.default.svc{{ default "/api/v1/namespaces" $ws.workspaceApiPath }}" 2>/dev/null)
                   if echo "$RAW" | grep -q '"items"'; then
                     printf '{"enabled":true,"data":%s}\n' "$RAW" > /tmp/workspace-map.json.tmp && mv /tmp/workspace-map.json.tmp /tmp/workspace-map.json
-                  else
-                    printf '{"enabled":true,"data":{"items":[]}}\n' > /tmp/workspace-map.json.tmp && mv /tmp/workspace-map.json.tmp /tmp/workspace-map.json
                   fi
                 fi
                 sleep {{ default 30 $ws.syncIntervalSeconds }}

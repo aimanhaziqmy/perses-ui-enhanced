@@ -279,12 +279,7 @@ function isAdminPermissions(permsMap) {
     var entry = globalPerms[i] || {};
     var scopes = entry.scopes || [];
     var actions = entry.actions || [];
-    var hasGlobalVarScope = scopes.indexOf('*') !== -1 || scopes.indexOf('GlobalVariable') !== -1;
-    var hasWriteAction =
-      actions.indexOf('*') !== -1 ||
-      actions.indexOf('create') !== -1 ||
-      actions.indexOf('update') !== -1;
-    if (hasGlobalVarScope && hasWriteAction) {
+    if (scopes.indexOf('*') !== -1 && actions.indexOf('*') !== -1) {
       return true;
     }
   }
@@ -328,10 +323,25 @@ function splitFirstUnquotedPipe(query) {
   return { filterPart: trimmed, pipePart: '' };
 }
 
-function injectLogsQLNamespaceFilter(query, namespaces) {
+function buildLogsQLNamespaceFilterExpr(namespaces) {
   var nsList = namespaces && namespaces.length > 0 ? namespaces : [NO_WORKSPACE_SENTINEL];
   var nsRegex = nsList.map(escapeRegexLiteral).join('|');
-  var nsFilter = 'kubernetes.pod_namespace:~"^(' + nsRegex + ')$"';
+  var pat = '^(' + nsRegex + ')$';
+  return (
+    '(kubernetes.pod_namespace:~"' +
+    pat +
+    '" OR kubernetes.namespace_name:~"' +
+    pat +
+    '" OR namespace:~"' +
+    pat +
+    '" OR objectRef.namespace:~"' +
+    pat +
+    '")'
+  );
+}
+
+function injectLogsQLNamespaceFilter(query, namespaces) {
+  var nsFilter = buildLogsQLNamespaceFilterExpr(namespaces);
   var split = splitFirstUnquotedPipe(query);
   var filterPart = split.filterPart;
   var pipePart = split.pipePart;
@@ -355,7 +365,16 @@ var PROMQL_RESERVED = {
 };
 
 var PROMQL_LABEL_LIST_MODIFIERS = {
-  by: 1, without: 1, on: 1, ignoring: 1, group_left: 1, group_right: 1,
+  by: 1, without: 1, on: 1, ignoring: 1,
+};
+
+var PROMQL_GROUP_MODIFIERS = {
+  group_left: 1, group_right: 1,
+};
+
+var PROMQL_POSTFIX_OR_BINARY_KEYWORDS = {
+  and: 1, or: 1, unless: 1, offset: 1, by: 1, without: 1, on: 1, ignoring: 1,
+  group_left: 1, group_right: 1, bool: 1,
 };
 
 function readBalancedQuoted(str, start) {
@@ -404,6 +423,46 @@ function hasExactMatcher(inner, matcher) {
   return false;
 }
 
+function isPromQLLabelListContent(inner) {
+  var t = String(inner || '').trim();
+  if (!t) {
+    return true;
+  }
+  return /^[a-zA-Z_][a-zA-Z0-9_]*(?:\s*,\s*[a-zA-Z_][a-zA-Z0-9_]*)*$/.test(t);
+}
+
+function hasPromQLBinaryRhsAfter(str, startIdx) {
+  var i = startIdx;
+  var len = str.length;
+  while (i < len) {
+    var ch = str[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === '#') {
+      var nl = str.indexOf('\n', i);
+      i = nl === -1 ? len : nl + 1;
+      continue;
+    }
+    break;
+  }
+  if (i >= len) {
+    return false;
+  }
+  var c = str[i];
+  if (c === '(' || c === '{' || /[0-9.]/.test(c)) {
+    return true;
+  }
+  if (/[a-zA-Z_:]/.test(c)) {
+    var idStart = i;
+    while (i < len && /[a-zA-Z0-9_:]/.test(str[i])) i++;
+    var low = str.slice(idStart, i).toLowerCase();
+    return !PROMQL_POSTFIX_OR_BINARY_KEYWORDS[low];
+  }
+  return false;
+}
+
 function injectPromQLNamespaceFilter(promql, namespaces) {
   var trimmed = String(promql || '').trim();
   if (!trimmed) {
@@ -419,6 +478,7 @@ function injectPromQLNamespaceFilter(promql, namespaces) {
   var i = 0;
   var len = trimmed.length;
   var expectLabelListParen = false;
+  var expectGroupModifierParen = false;
 
   while (i < len) {
     var ch = trimmed[i];
@@ -428,6 +488,7 @@ function injectPromQLNamespaceFilter(promql, namespaces) {
       out += trimmed.slice(i, qEnd);
       i = qEnd;
       expectLabelListParen = false;
+      expectGroupModifierParen = false;
       continue;
     }
 
@@ -445,7 +506,7 @@ function injectPromQLNamespaceFilter(promql, namespaces) {
       continue;
     }
 
-    if (ch === '(' && expectLabelListParen) {
+    if (ch === '(' && (expectLabelListParen || expectGroupModifierParen)) {
       var depth = 1;
       var j = i + 1;
       while (j < len && depth > 0) {
@@ -457,12 +518,24 @@ function injectPromQLNamespaceFilter(promql, namespaces) {
         else if (trimmed[j] === ')') depth--;
         j++;
       }
-      out += trimmed.slice(i, j);
-      i = j;
+      var parenInner = trimmed.slice(i + 1, depth === 0 ? j - 1 : j);
+      var isValidLabelList = depth === 0 && isPromQLLabelListContent(parenInner);
+      var shouldSkipParen =
+        isValidLabelList &&
+        (expectLabelListParen || (expectGroupModifierParen && hasPromQLBinaryRhsAfter(trimmed, j)));
       expectLabelListParen = false;
+      expectGroupModifierParen = false;
+      if (shouldSkipParen) {
+        out += trimmed.slice(i, j);
+        i = j;
+        continue;
+      }
+      out += '(';
+      i++;
       continue;
     }
     expectLabelListParen = false;
+    expectGroupModifierParen = false;
 
     if (ch === '[') {
       var close = trimmed.indexOf(']', i + 1);
@@ -505,6 +578,12 @@ function injectPromQLNamespaceFilter(promql, namespaces) {
         continue;
       }
 
+      if (PROMQL_GROUP_MODIFIERS[lower]) {
+        out += ident;
+        expectGroupModifierParen = true;
+        continue;
+      }
+
       if (PROMQL_RESERVED[lower]) {
         out += ident;
         continue;
@@ -534,16 +613,6 @@ function injectPromQLNamespaceFilter(promql, namespaces) {
   }
 
   return out;
-}
-
-function appendParam(params, key, val) {
-  if (params[key] === undefined) {
-    params[key] = val;
-  } else if (Array.isArray(params[key])) {
-    params[key].push(val);
-  } else {
-    params[key] = [params[key], val];
-  }
 }
 
 function escapeTempoString(s) {
@@ -643,6 +712,74 @@ function tempoTagsToTraceQLTerms(entries) {
     }
   }
   return terms;
+}
+
+function hasBalancedTraceQLSyntax(rawQ) {
+  var str = String(rawQ || '');
+  var parenDepth = 0;
+  var braceDepth = 0;
+  var blockParenDepth = 0;
+  var i = 0;
+  var len = str.length;
+
+  while (i < len) {
+    var ch = str[i];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      var quote = ch;
+      var q = i + 1;
+      var closed = false;
+      while (q < len) {
+        if (str[q] === '\\' && quote !== '`') {
+          q += 2;
+          continue;
+        }
+        if (str[q] === quote) {
+          closed = true;
+          q++;
+          break;
+        }
+        q++;
+      }
+      if (!closed) {
+        return false;
+      }
+      i = q;
+      continue;
+    }
+    if (ch === '{') {
+      if (braceDepth === 0) {
+        blockParenDepth = 0;
+      }
+      braceDepth++;
+    } else if (ch === '}') {
+      braceDepth--;
+      if (braceDepth < 0) {
+        return false;
+      }
+      if (braceDepth === 0 && blockParenDepth !== 0) {
+        return false;
+      }
+    } else if (ch === '(') {
+      parenDepth++;
+      if (braceDepth > 0) {
+        blockParenDepth++;
+      }
+    } else if (ch === ')') {
+      parenDepth--;
+      if (parenDepth < 0) {
+        return false;
+      }
+      if (braceDepth > 0) {
+        blockParenDepth--;
+        if (blockParenDepth < 0) {
+          return false;
+        }
+      }
+    }
+    i++;
+  }
+
+  return parenDepth === 0 && braceDepth === 0;
 }
 
 function hasUnquotedOrOrNegation(inner) {
@@ -759,10 +896,6 @@ function injectTraceQLNamespaceFilter(rawQ, nsList) {
       i = qEnd;
       continue;
     }
-    if (ch === '|') {
-      out += trimmed.slice(i);
-      break;
-    }
     if (ch === '{') {
       blockCount++;
       var j = i + 1;
@@ -800,12 +933,105 @@ function injectTraceQLNamespaceFilter(rawQ, nsList) {
   return out;
 }
 
+var FORBIDDEN_CLIENT_SCOPE_KEYS = {
+  extra_filters: 1,
+  'extra_filters[]': 1,
+  extra_stream_filters: 1,
+  'extra_stream_filters[]': 1,
+  extra_label: 1,
+  'extra_label[]': 1,
+};
+
+function stripClientScopeParams(params) {
+  if (!params || typeof params !== 'object') {
+    return false;
+  }
+  var removed = false;
+  var keys = Object.keys(params);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (FORBIDDEN_CLIENT_SCOPE_KEYS[String(k).toLowerCase()]) {
+      delete params[k];
+      removed = true;
+    }
+  }
+  return removed;
+}
+
+function isAllowedTenantProxyPath(reqPath) {
+  if (!reqPath || typeof reqPath !== 'string') {
+    return false;
+  }
+  if (
+    reqPath.indexOf('..') !== -1 ||
+    /%2e/i.test(reqPath) ||
+    reqPath.indexOf('\\') !== -1 ||
+    reqPath.indexOf('//') !== -1 ||
+    reqPath.indexOf(';') !== -1
+  ) {
+    return false;
+  }
+
+  var m = /^\/proxy\/(?:globaldatasources\/[^/]+|projects\/[^/]+\/datasources\/[^/]+)(\/.*)$/.exec(reqPath);
+  if (!m) {
+    return false;
+  }
+  var sub = m[1];
+
+  // Metrics
+  if (
+    sub === '/api/v1/query' ||
+    sub === '/api/v1/query_range' ||
+    sub === '/api/v1/series' ||
+    sub === '/api/v1/labels' ||
+    /^\/api\/v1\/label\/[^/]+\/values$/.test(sub) ||
+    sub === '/api/v1/metadata' ||
+    sub === '/api/v1/rules' ||
+    sub === '/api/v1/alerts'
+  ) {
+    return true;
+  }
+
+  // Logs
+  if (
+    sub === '/select/logsql/query' ||
+    sub === '/select/logsql/hits' ||
+    sub === '/select/logsql/stats_query' ||
+    sub === '/select/logsql/stats_query_range' ||
+    sub === '/select/logsql/field_names' ||
+    sub === '/select/logsql/field_values' ||
+    sub === '/select/logsql/streams' ||
+    sub === '/select/logsql/stream_ids' ||
+    sub === '/select/logsql/tail'
+  ) {
+    return true;
+  }
+
+  // Traces
+  if (
+    sub === '/api/services' ||
+    /^\/api\/services\/[^/]+\/operations$/.test(sub) ||
+    sub === '/api/traces' ||
+    sub === '/api/v3/traces' ||
+    sub === '/api/search' ||
+    /^\/api\/search\/tag\/[^/]+\/values$/.test(sub) ||
+    /^\/api\/v2\/search\/tag\/[^/]+\/values$/.test(sub)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
   var qIdx = uri.indexOf('?');
   var path = qIdx === -1 ? uri : uri.slice(0, qIdx);
   var rawQuery = qIdx === -1 ? '' : uri.slice(qIdx + 1);
   var params = rawQuery ? qs.parse(rawQuery) : {};
   var nsList = allowedNamespaces && allowedNamespaces.length > 0 ? allowedNamespaces : [NO_WORKSPACE_SENTINEL];
+
+  // Unconditionally strip client-supplied scope override parameters from URL query
+  stripClientScopeParams(params);
 
   var isVictoriaLogs =
     path.indexOf('/select/logsql/query_range') !== -1 ||
@@ -815,6 +1041,9 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
     path.indexOf('/select/logsql/stats_query') !== -1 ||
     path.indexOf('/select/logsql/field_values') !== -1 ||
     path.indexOf('/select/logsql/field_names') !== -1 ||
+    path.indexOf('/select/logsql/streams') !== -1 ||
+    path.indexOf('/select/logsql/stream_ids') !== -1 ||
+    path.indexOf('/select/logsql/tail') !== -1 ||
     path.indexOf('/select/logsql/facets') !== -1;
 
   var isPrometheus =
@@ -822,7 +1051,10 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
     path.endsWith('/api/v1/query_range') ||
     path.endsWith('/api/v1/series') ||
     path.endsWith('/api/v1/labels') ||
-    path.indexOf('/api/v1/label/') !== -1;
+    /\/api\/v1\/label\/[^/]+\/values$/.test(path) ||
+    path.endsWith('/api/v1/metadata') ||
+    path.endsWith('/api/v1/rules') ||
+    path.endsWith('/api/v1/alerts');
 
   var isJaegerV2Traces = path.endsWith('/api/traces');
   var isJaegerV3Traces = path.endsWith('/api/v3/traces');
@@ -835,7 +1067,13 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
 
   if (isVictoriaLogs) {
     var vlBody = method === 'POST' && typeof body === 'string' && body.length > 0 ? qs.parse(body) : null;
+    if (vlBody && stripClientScopeParams(vlBody)) {
+      bodyModified = true;
+    }
     var hasBodyQuery = Boolean(vlBody && vlBody.query !== undefined);
+    var vlNsExpr = buildLogsQLNamespaceFilterExpr(nsList);
+    params.extra_filters = vlNsExpr;
+
     if (params.query !== undefined) {
       params.query = injectLogsQLNamespaceFilter(
         Array.isArray(params.query) ? params.query[0] : params.query,
@@ -849,8 +1087,10 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
         Array.isArray(vlBody.query) ? vlBody.query[0] : vlBody.query,
         nsList,
       );
-      nextBody = qs.stringify(vlBody);
       bodyModified = true;
+    }
+    if (bodyModified && vlBody) {
+      nextBody = qs.stringify(vlBody);
     }
   }
 
@@ -862,11 +1102,15 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
     var isLabelOrSeries =
       path.endsWith('/api/v1/series') ||
       path.endsWith('/api/v1/labels') ||
-      path.indexOf('/api/v1/label/') !== -1;
+      /\/api\/v1\/label\/[^/]+\/values$/.test(path);
 
-    if (nsList.length === 1) {
-      appendParam(params, 'extra_label', 'namespace=' + nsList[0]);
+    params['extra_filters[]'] = '{' + promMatcher + '}';
+
+    var promBody = method === 'POST' && typeof body === 'string' && body.length > 0 ? qs.parse(body) : null;
+    if (promBody && stripClientScopeParams(promBody)) {
+      bodyModified = true;
     }
+
     if (params.query !== undefined) {
       params.query = injectPromQLNamespaceFilter(
         Array.isArray(params.query) ? params.query[0] : params.query,
@@ -878,12 +1122,11 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
       params['match[]'] = existingMatches.map(function (m) {
         return injectPromQLNamespaceFilter(m, nsList);
       });
-    } else if (isLabelOrSeries && !(typeof body === 'string' && body.indexOf('match%5B%5D=') !== -1)) {
+    } else if (isLabelOrSeries && !(promBody && promBody['match[]'] !== undefined)) {
       params['match[]'] = '{' + promMatcher + '}';
     }
 
-    if (method === 'POST' && typeof body === 'string' && (body.indexOf('query=') !== -1 || body.indexOf('match%5B%5D=') !== -1)) {
-      var promBody = qs.parse(body);
+    if (promBody) {
       if (promBody.query !== undefined) {
         promBody.query = injectPromQLNamespaceFilter(
           Array.isArray(promBody.query) ? promBody.query[0] : promBody.query,
@@ -920,8 +1163,6 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
     if (nsList.length === 1) {
       tagMap['k8s.namespace.name'] = nsList[0];
     } else if (typeof existingJ2Ns !== 'string' || nsList.indexOf(existingJ2Ns) === -1) {
-      // Jaeger v2 tags JSON only accepts exact literal tag strings (no regex/OR), so fail closed
-      // to an allowed namespace if the client omitted or specified a disallowed namespace.
       tagMap['k8s.namespace.name'] = nsList[0];
     }
     params.tags = JSON.stringify(tagMap);
@@ -942,6 +1183,15 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
   if (isTempoSearch) {
     if (params.q !== undefined) {
       var rawTempoQ = Array.isArray(params.q) ? params.q[0] : params.q;
+      if (!hasBalancedTraceQLSyntax(rawTempoQ)) {
+        return {
+          uri: uri,
+          body: body,
+          bodyModified: false,
+          errorStatus: 403,
+          errorMessage: 'Forbidden: invalid TraceQL syntax',
+        };
+      }
       params.q = injectTraceQLNamespaceFilter(rawTempoQ, nsList);
       delete params.tags;
     } else {
@@ -967,8 +1217,6 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
       }
 
       if (allClientNsAllowed) {
-        // Client already restricts k8s.namespace.name to an allowed subset; avoid duplicating it
-        // and collapse any duplicate `tags` array into a single validated query param.
         params.tags = existingTempoTags;
       } else if (nsList.length === 1) {
         var singleTerms = [];
@@ -980,7 +1228,6 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
         singleTerms.push('k8s.namespace.name="' + escapeTempoString(nsList[0]) + '"');
         params.tags = singleTerms.join(' ');
       } else {
-        // Tempo legacy `tags` param does not support regex; promote to TraceQL `q` with regex matcher.
         var traceQlTerms = tempoTagsToTraceQLTerms(otherTagEntries);
         traceQlTerms.push(buildTempoNamespaceTraceQLMatcher(nsList));
         params.q = '{' + traceQlTerms.join(' && ') + '}';
@@ -991,6 +1238,15 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
 
   if (isTempoTagValues) {
     var rawTagValQ = params.q !== undefined ? (Array.isArray(params.q) ? params.q[0] : params.q) : '{}';
+    if (!hasBalancedTraceQLSyntax(rawTagValQ)) {
+      return {
+        uri: uri,
+        body: body,
+        bodyModified: false,
+        errorStatus: 403,
+        errorMessage: 'Forbidden: invalid TraceQL syntax',
+      };
+    }
     params.q = injectTraceQLNamespaceFilter(rawTagValQ, nsList);
   }
 
@@ -1014,189 +1270,59 @@ function rewriteProxyTarget(uri, method, body, allowedNamespaces) {
   };
 }
 
-function readWorkspaceMapSafe() {
+function isWorkspaceIsolationEnvEnabled() {
+  return (
+    typeof process !== 'undefined' &&
+    Boolean(process.env) &&
+    process.env.WORKSPACE_ISOLATION_ENABLED === 'true'
+  );
+}
+
+function readWorkspaceMapState(mapPath) {
+  var targetPath = mapPath || WORKSPACE_MAP_PATH;
   try {
-    var raw = fs.readFileSync(WORKSPACE_MAP_PATH, 'utf8');
+    var raw = fs.readFileSync(targetPath, 'utf8');
     var parsed = JSON.parse(raw);
     if (parsed && parsed.enabled) {
-      return parsed;
+      return { status: 'enabled', map: parsed };
     }
+    if (parsed && parsed.enabled === false) {
+      return { status: 'disabled', map: null };
+    }
+    return { status: 'error', map: null };
   } catch (_e) {
-    return null;
+    return { status: 'error', map: null };
   }
-  return null;
-}
-
-function extractShareToken(r) {
-  if (!r || !r.headersIn) {
-    return '';
-  }
-  var token = r.headersIn['X-Perses-Share-Token'] || r.headersIn['x-perses-share-token'] || '';
-  return String(token).trim();
-}
-
-function parseGlobalVariableJson(responseText) {
-  if (!responseText) {
-    return null;
-  }
-  try {
-    var res = JSON.parse(responseText);
-    var rawVal = '';
-    if (res && res.spec && res.spec.kind === 'TextVariable' && res.spec.spec && typeof res.spec.spec.value === 'string') {
-      rawVal = res.spec.spec.value;
-    } else if (res && res.spec && res.spec.spec && typeof res.spec.spec.value === 'string') {
-      rawVal = res.spec.spec.value;
-    } else if (res && res.spec && res.spec.plugin && res.spec.plugin.spec && typeof res.spec.plugin.spec.value === 'string') {
-      rawVal = res.spec.plugin.spec.value;
-    }
-    if (!rawVal) {
-      return null;
-    }
-    return JSON.parse(rawVal);
-  } catch (_e) {
-    return null;
-  }
-}
-
-function isGuestDashboardsAllowed(roleConfig) {
-  if (!roleConfig || !roleConfig.roles || !Array.isArray(roleConfig.roles.guest)) {
-    return false;
-  }
-  return roleConfig.roles.guest.indexOf('dashboards') !== -1;
-}
-
-function findMatchingPublicShare(sharesConfig, token) {
-  if (!token || !sharesConfig || !Array.isArray(sharesConfig.shares)) {
-    return null;
-  }
-  for (var i = 0; i < sharesConfig.shares.length; i++) {
-    var item = sharesConfig.shares[i];
-    if (
-      item &&
-      item.enabled !== false &&
-      item.token === token &&
-      typeof item.project === 'string' &&
-      item.project.length > 0 &&
-      typeof item.dashboard === 'string' &&
-      item.dashboard.length > 0
-    ) {
-      return item;
-    }
-  }
-  return null;
-}
-
-function isAllowedGuestApiPath(uri, method, share) {
-  if (method !== 'GET' || !share) {
-    return false;
-  }
-  var qIdx = uri.indexOf('?');
-  var path = qIdx === -1 ? uri : uri.slice(0, qIdx);
-  var encProj = encodeURIComponent(share.project);
-  var encDash = encodeURIComponent(share.dashboard);
-
-  // Never expose the share token registry itself to anonymous callers
-  if (path === '/api/v1/globalvariables/perses_ui_public_shares') {
-    return false;
-  }
-
-  if (
-    path === '/api/v1/projects/' + encProj + '/dashboards/' + encDash ||
-    path === '/api/v1/projects/' + share.project + '/dashboards/' + share.dashboard
-  ) {
-    return true;
-  }
-
-  if (
-    path === '/api/v1/projects/' + encProj ||
-    path === '/api/v1/projects/' + share.project ||
-    path === '/api/v1/plugins' ||
-    path === '/api/v1/globaldatasources' ||
-    path.indexOf('/api/v1/globaldatasources/') === 0 ||
-    path === '/api/v1/globalvariables' ||
-    path.indexOf('/api/v1/globalvariables/') === 0 ||
-    path === '/api/v1/projects/' + encProj + '/datasources' ||
-    path.indexOf('/api/v1/projects/' + encProj + '/datasources/') === 0 ||
-    path === '/api/v1/projects/' + share.project + '/datasources' ||
-    path.indexOf('/api/v1/projects/' + share.project + '/datasources/') === 0 ||
-    path === '/api/v1/projects/' + encProj + '/variables' ||
-    path.indexOf('/api/v1/projects/' + encProj + '/variables/') === 0 ||
-    path === '/api/v1/projects/' + share.project + '/variables' ||
-    path.indexOf('/api/v1/projects/' + share.project + '/variables/') === 0
-  ) {
-    return true;
-  }
-
-  return false;
-}
-
-async function resolvePublicShare(r, shareToken) {
-  if (!shareToken) {
-    return null;
-  }
-  var roleRes = await r.subrequest('/_perses_internal/api/v1/globalvariables/role_view_permissions_config', {
-    method: 'GET',
-  });
-  if (roleRes.status < 200 || roleRes.status >= 300) {
-    return null;
-  }
-  var roleConfig = parseGlobalVariableJson(roleRes.responseText || '');
-  if (!isGuestDashboardsAllowed(roleConfig)) {
-    return null;
-  }
-
-  var sharesRes = await r.subrequest('/_perses_internal/api/v1/globalvariables/perses_ui_public_shares', {
-    method: 'GET',
-  });
-  if (sharesRes.status < 200 || sharesRes.status >= 300) {
-    return null;
-  }
-  var sharesConfig = parseGlobalVariableJson(sharesRes.responseText || '');
-  return findMatchingPublicShare(sharesConfig, shareToken);
 }
 
 async function apiV1WithGuestShare(r) {
-  if (isAuthenticated(r) === '1') {
-    r.internalRedirect('/_perses_upstream' + r.variables.request_uri);
-    return;
-  }
-
-  var shareToken = extractShareToken(r);
-  if (!shareToken) {
+  if (isAuthenticated(r) !== '1') {
     r.return(401, 'Unauthorized');
     return;
   }
-
-  var share = await resolvePublicShare(r, shareToken);
-  if (!share || !isAllowedGuestApiPath(r.variables.request_uri, r.method, share)) {
-    r.return(403, 'Forbidden');
-    return;
-  }
-
   r.internalRedirect('/_perses_upstream' + r.variables.request_uri);
 }
 
 async function forwardWithNamespaces(r, allowedNamespaces) {
   var reqUri = (r.variables && r.variables.request_uri) || '';
   var reqPath = reqUri.split('?')[0];
-  var isUnassigned =
-    !allowedNamespaces ||
-    allowedNamespaces.length === 0 ||
-    (allowedNamespaces.length === 1 && allowedNamespaces[0] === NO_WORKSPACE_SENTINEL);
 
-  // Note on trace-by-ID & operations endpoints in Nginx njs:
-  // - `/api/traces/<traceId>` & `/api/v3/traces/<traceId>` cannot be scoped via query params and
-  //   can exceed Nginx's default `subrequest_output_buffer_size` (4k/8k) if buffered in njs, so
-  //   authorized users stream them via internalRedirect while client `fetchTraceById` enforces
-  //   `traceMatchesNamespaces`. Unassigned users (`NO_WORKSPACE_SENTINEL`) are blocked with 403.
-  // - `/api/services/<svc>/operations` & `/api/v3/operations` have no Jaeger namespace query param.
+  if (r.method !== 'GET' && r.method !== 'POST') {
+    r.return(403, 'Forbidden');
+    return;
+  }
+
+  if (!isAllowedTenantProxyPath(reqPath)) {
+    r.return(403, 'Forbidden');
+    return;
+  }
+
+  var ct = (r.headersIn && (r.headersIn['Content-Type'] || r.headersIn['content-type'])) || '';
   if (
-    isUnassigned &&
-    (reqPath.indexOf('/api/traces/') !== -1 ||
-      reqPath.indexOf('/api/v2/traces/') !== -1 ||
-      reqPath.indexOf('/api/v3/traces/') !== -1 ||
-      /\/api\/services\/[^/]+\/operations$/.test(reqPath) ||
-      reqPath.endsWith('/api/v3/operations'))
+    r.method === 'POST' &&
+    r.requestText &&
+    ct &&
+    ct.toLowerCase().indexOf('application/x-www-form-urlencoded') !== 0
   ) {
     r.return(403, 'Forbidden');
     return;
@@ -1208,6 +1334,11 @@ async function forwardWithNamespaces(r, allowedNamespaces) {
     r.requestText || '',
     allowedNamespaces,
   );
+
+  if (rewritten.errorStatus) {
+    r.return(rewritten.errorStatus, rewritten.errorMessage || 'Forbidden');
+    return;
+  }
 
   if (!rewritten.bodyModified) {
     r.internalRedirect('/_perses_upstream' + rewritten.uri);
@@ -1227,34 +1358,23 @@ async function forwardWithNamespaces(r, allowedNamespaces) {
 
 async function proxyWithTenantScope(r) {
   if (isAuthenticated(r) !== '1') {
-    var shareToken = extractShareToken(r);
-    if (!shareToken) {
-      r.return(401, 'Unauthorized');
-      return;
-    }
-    if (r.method !== 'GET' && r.method !== 'POST') {
-      r.return(403, 'Forbidden');
-      return;
-    }
-    var share = await resolvePublicShare(r, shareToken);
-    if (!share) {
-      r.return(403, 'Forbidden');
-      return;
-    }
-    var shareNs = Array.isArray(share.allowedNamespaces) ? share.allowedNamespaces : [];
-    if (shareNs.indexOf('*') !== -1) {
-      r.internalRedirect('/_perses_upstream' + r.variables.request_uri);
-      return;
-    }
-    await forwardWithNamespaces(r, shareNs);
+    r.return(401, 'Unauthorized');
     return;
   }
 
-  var workspaceMap = readWorkspaceMapSafe();
-  if (!workspaceMap) {
+  var isolationEnvEnabled = isWorkspaceIsolationEnvEnabled();
+  var mapState = readWorkspaceMapState(WORKSPACE_MAP_PATH);
+
+  if (mapState.status !== 'enabled') {
+    if (isolationEnvEnabled) {
+      r.return(503, 'Service Unavailable');
+      return;
+    }
     r.internalRedirect('/_perses_upstream' + r.variables.request_uri);
     return;
   }
+
+  var workspaceMap = mapState.map;
 
   var actor = extractActor(r);
   if (!actor || actor === 'anonymous') {
@@ -1262,25 +1382,37 @@ async function proxyWithTenantScope(r) {
     return;
   }
 
-  var permsRes = await r.subrequest(
-    '/_perses_internal/api/v1/users/' + encodeURIComponent(actor) + '/permissions',
-    { method: 'GET' },
-  );
-  if (permsRes.status === 401 || permsRes.status === 403) {
-    r.return(401, 'Unauthorized');
+  var permsRes;
+  try {
+    permsRes = await r.subrequest(
+      '/_perses_internal/api/v1/users/' + encodeURIComponent(actor) + '/permissions',
+      { method: 'GET' },
+    );
+  } catch (_subErr) {
+    r.return(503, 'Service Unavailable');
     return;
   }
 
-  if (permsRes.status >= 200 && permsRes.status < 300) {
-    try {
-      var perms = JSON.parse(permsRes.responseText || '{}');
-      if (isAdminPermissions(perms)) {
-        r.internalRedirect('/_perses_upstream' + r.variables.request_uri);
-        return;
-      }
-    } catch (_e) {
-      // Fall through to workspace enforcement if permissions cannot be parsed
-    }
+  if (permsRes.status === 401 || permsRes.status === 403) {
+    r.return(403, 'Forbidden');
+    return;
+  }
+  if (permsRes.status < 200 || permsRes.status >= 300) {
+    r.return(503, 'Service Unavailable');
+    return;
+  }
+
+  var perms;
+  try {
+    perms = JSON.parse(permsRes.responseText || '{}');
+  } catch (_e) {
+    r.return(503, 'Service Unavailable');
+    return;
+  }
+
+  if (isAdminPermissions(perms)) {
+    r.internalRedirect('/_perses_upstream' + r.variables.request_uri);
+    return;
   }
 
   var jwtCookie = getCookie(r.headersIn.Cookie, 'jwtPayload');
@@ -1291,12 +1423,12 @@ async function proxyWithTenantScope(r) {
   }
   subjects.push(actor);
 
-  var userRes = await r.subrequest(
-    '/_perses_internal/api/v1/users/' + encodeURIComponent(actor),
-    { method: 'GET' },
-  );
-  if (userRes.status >= 200 && userRes.status < 300) {
-    try {
+  try {
+    var userRes = await r.subrequest(
+      '/_perses_internal/api/v1/users/' + encodeURIComponent(actor),
+      { method: 'GET' },
+    );
+    if (userRes.status >= 200 && userRes.status < 300) {
       var userObj = JSON.parse(userRes.responseText || '{}');
       var uSpec = (userObj && userObj.spec) || {};
       var oauthProviders = uSpec.oauthProviders || [];
@@ -1307,9 +1439,9 @@ async function proxyWithTenantScope(r) {
       }
       var fn = [uSpec.firstName, uSpec.lastName].filter(Boolean).join(' ').trim();
       if (fn) subjects.push(fn);
-    } catch (_e2) {
-      // Ignore user parse errors
     }
+  } catch (_e2) {
+    // User profile lookup is supplementary for OIDC alias matching
   }
 
   var allowedNamespaces = resolveAllowedNamespaces(workspaceMap, actor, subjects);
@@ -1322,9 +1454,8 @@ export default {
   apiV1WithGuestShare,
   proxyWithTenantScope,
   isAdminPermissions,
+  isAllowedTenantProxyPath,
   resolveAllowedNamespaces,
   rewriteProxyTarget,
-  isGuestDashboardsAllowed,
-  isAllowedGuestApiPath,
-  findMatchingPublicShare,
+  hasBalancedTraceQLSyntax,
 };

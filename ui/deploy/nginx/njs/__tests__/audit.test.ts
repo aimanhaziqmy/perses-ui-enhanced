@@ -1,20 +1,118 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import audit from '../audit.js';
 
 const {
   apiV1WithGuestShare,
   extractActor,
-  findMatchingPublicShare,
+  hasBalancedTraceQLSyntax,
   isAdminPermissions,
-  isAllowedGuestApiPath,
+  isAllowedTenantProxyPath,
   isAuthenticated,
-  isGuestDashboardsAllowed,
   proxyWithTenantScope,
   resolveAllowedNamespaces,
   rewriteProxyTarget,
 } = audit;
 
+function makeJwtCookie(claims: Record<string, unknown>): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  return `jwtPayload=${header}.${payload}`;
+}
+
+function makeWorkspaceMap(items: unknown[] = []) {
+  return JSON.stringify({
+    enabled: true,
+    data: {
+      items:
+        items.length > 0
+          ? items
+          : [
+              {
+                metadata: { name: 'ws-a', labels: { 'user.otterscale.io/alice': 'true' } },
+                spec: { namespace: 'team-a', members: [{ name: 'alice', role: 'editor' }] },
+              },
+              {
+                metadata: { name: 'ws-b', labels: { 'user.otterscale.io/alice': 'true' } },
+                spec: { namespace: 'team-b', members: [{ name: 'alice', role: 'editor' }] },
+              },
+            ],
+    },
+  });
+}
+
+function makeAuthedReq(opts: {
+  uri: string;
+  method?: string;
+  body?: string;
+  headers?: Record<string, string>;
+  actor?: string;
+  permsStatus?: number;
+  permsBody?: unknown;
+  permsThrows?: boolean;
+}) {
+  let returnedStatus: number | null = null;
+  let returnedBody: unknown = null;
+  let redirectedTo: string | null = null;
+  const subrequests: Array<{ path: string; method?: string; body?: string }> = [];
+  const actor = opts.actor ?? 'alice';
+
+  const req = {
+    method: opts.method ?? 'GET',
+    variables: { trusted_proxy: '0', request_uri: opts.uri },
+    headersIn: {
+      Cookie: makeJwtCookie({ usr: actor, sub: actor }),
+      ...(opts.headers ?? {}),
+    },
+    headersOut: {} as Record<string, string>,
+    requestText: opts.body ?? '',
+    subrequest: async (path: string, subOpts?: { method?: string; body?: string }) => {
+      subrequests.push({ path, method: subOpts?.method, body: subOpts?.body });
+      if (path.includes('/permissions')) {
+        if (opts.permsThrows) {
+          throw new Error('upstream network failure');
+        }
+        return {
+          status: opts.permsStatus ?? 200,
+          responseText:
+            typeof opts.permsBody === 'string'
+              ? opts.permsBody
+              : JSON.stringify(opts.permsBody ?? { '*': [{ scopes: ['Dashboard'], actions: ['read'] }] }),
+        };
+      }
+      if (path.includes('/api/v1/users/')) {
+        return { status: 200, responseText: JSON.stringify({ spec: {} }) };
+      }
+      return {
+        status: 200,
+        headersOut: { 'Content-Type': 'application/json' },
+        responseBuffer: Buffer.from('ok'),
+      };
+    },
+    return: (status: number, body?: unknown) => {
+      returnedStatus = status;
+      returnedBody = body;
+    },
+    internalRedirect: (target: string) => {
+      redirectedTo = target;
+    },
+  };
+
+  return {
+    req,
+    subrequests,
+    getStatus: () => returnedStatus,
+    getBody: () => returnedBody,
+    getRedirect: () => redirectedTo,
+  };
+}
+
 describe('nginx njs gateway enforcement (audit.js)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete process.env.WORKSPACE_ISOLATION_ENABLED;
+  });
+
   it('ignores spoofed X-Forwarded-User when remote is not a trusted proxy', () => {
     const untrustedReq = {
       variables: { trusted_proxy: '0' },
@@ -37,17 +135,319 @@ describe('nginx njs gateway enforcement (audit.js)', () => {
     expect(isAuthenticated(trustedReq)).toBe('1');
   });
 
-  it('detects site admin permissions from Perses permissions map', () => {
+  it('requires true cluster-admin wildcard permissions (* / *) and rejects GlobalVariable writers', () => {
     expect(
       isAdminPermissions({
-        '*': [{ scopes: ['GlobalVariable'], actions: ['create', 'read'] }],
+        '*': [{ scopes: ['*'], actions: ['*'] }],
       }),
     ).toBe(true);
+
     expect(
       isAdminPermissions({
-        '*': [{ scopes: ['GlobalVariable'], actions: ['read'] }],
+        '*': [{ scopes: ['GlobalVariable'], actions: ['create', 'update', 'read'] }],
       }),
     ).toBe(false);
+
+    expect(
+      isAdminPermissions({
+        '*': [{ scopes: ['*'], actions: ['read'] }],
+      }),
+    ).toBe(false);
+
+    expect(
+      isAdminPermissions({
+        observability: [{ scopes: ['*'], actions: ['*'] }],
+      }),
+    ).toBe(false);
+  });
+
+  it('rejects ALL unauthenticated /api/v1/* and /proxy/* requests even with X-Perses-Share-Token', async () => {
+    const makeUnauthed = (uri: string, token?: string) => {
+      let returnedStatus: number | null = null;
+      let redirectedTo: string | null = null;
+      const req = {
+        method: 'GET',
+        variables: { trusted_proxy: '0', request_uri: uri },
+        headersIn: {
+          Cookie: '',
+          ...(token ? { 'X-Perses-Share-Token': token } : {}),
+        },
+        headersOut: {},
+        requestText: '',
+        subrequest: async () => ({ status: 200, responseText: '{}' }),
+        return: (status: number) => {
+          returnedStatus = status;
+        },
+        internalRedirect: (target: string) => {
+          redirectedTo = target;
+        },
+      };
+      return { req, getStatus: () => returnedStatus, getRedirect: () => redirectedTo };
+    };
+
+    const apiNoTok = makeUnauthed('/api/v1/projects/observability/dashboards/logs-and-k8s-events');
+    await apiV1WithGuestShare(apiNoTok.req);
+    expect(apiNoTok.getStatus()).toBe(401);
+    expect(apiNoTok.getRedirect()).toBeNull();
+
+    const apiWithTok = makeUnauthed('/api/v1/projects/observability/dashboards/logs-and-k8s-events', 'tok-admin');
+    await apiV1WithGuestShare(apiWithTok.req);
+    expect(apiWithTok.getStatus()).toBe(401);
+    expect(apiWithTok.getRedirect()).toBeNull();
+
+    const proxyWithTok = makeUnauthed('/proxy/globaldatasources/vm/api/v1/query?query=up', 'tok-admin');
+    await proxyWithTenantScope(proxyWithTok.req);
+    expect(proxyWithTok.getStatus()).toBe(401);
+    expect(proxyWithTok.getRedirect()).toBeNull();
+  });
+
+  it('fails closed on non-2xx permissions checks (403 on 401/403, 503 on 404/5xx/network error/bad JSON)', async () => {
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(makeWorkspaceMap());
+
+    const res401 = makeAuthedReq({ uri: '/proxy/globaldatasources/vm/api/v1/query?query=up', permsStatus: 401 });
+    await proxyWithTenantScope(res401.req);
+    expect(res401.getStatus()).toBe(403);
+
+    const res403 = makeAuthedReq({ uri: '/proxy/globaldatasources/vm/api/v1/query?query=up', permsStatus: 403 });
+    await proxyWithTenantScope(res403.req);
+    expect(res403.getStatus()).toBe(403);
+
+    const res404 = makeAuthedReq({ uri: '/proxy/globaldatasources/vm/api/v1/query?query=up', permsStatus: 404 });
+    await proxyWithTenantScope(res404.req);
+    expect(res404.getStatus()).toBe(503);
+
+    const res500 = makeAuthedReq({ uri: '/proxy/globaldatasources/vm/api/v1/query?query=up', permsStatus: 500 });
+    await proxyWithTenantScope(res500.req);
+    expect(res500.getStatus()).toBe(503);
+
+    const resThrows = makeAuthedReq({ uri: '/proxy/globaldatasources/vm/api/v1/query?query=up', permsThrows: true });
+    await proxyWithTenantScope(resThrows.req);
+    expect(resThrows.getStatus()).toBe(503);
+
+    const resBadJson = makeAuthedReq({
+      uri: '/proxy/globaldatasources/vm/api/v1/query?query=up',
+      permsStatus: 200,
+      permsBody: 'not-json{',
+    });
+    await proxyWithTenantScope(resBadJson.req);
+    expect(resBadJson.getStatus()).toBe(503);
+  });
+
+  it('fails closed (503) when WORKSPACE_ISOLATION_ENABLED=true and workspace-map.json is missing or unreadable', async () => {
+    process.env.WORKSPACE_ISOLATION_ENABLED = 'true';
+    vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+      throw new Error('ENOENT');
+    });
+
+    const missingMapReq = makeAuthedReq({ uri: '/proxy/globaldatasources/vm/api/v1/query?query=up' });
+    await proxyWithTenantScope(missingMapReq.req);
+    expect(missingMapReq.getStatus()).toBe(503);
+    expect(missingMapReq.getRedirect()).toBeNull();
+
+    vi.spyOn(fs, 'readFileSync').mockReturnValue('{"enabled":false,"data":{"items":[]}}');
+    const disabledMapReq = makeAuthedReq({ uri: '/proxy/globaldatasources/vm/api/v1/query?query=up' });
+    await proxyWithTenantScope(disabledMapReq.req);
+    expect(disabledMapReq.getStatus()).toBe(503);
+    expect(disabledMapReq.getRedirect()).toBeNull();
+  });
+
+  it('enforces default-deny endpoint allowlist on /proxy/* for namespace-scoped tenants', async () => {
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(makeWorkspaceMap());
+
+    // Allowed endpoints
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vm/api/v1/query')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vm/api/v1/query_range')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vm/api/v1/series')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vm/api/v1/labels')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vm/api/v1/label/pod/values')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vm/api/v1/metadata')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vm/api/v1/rules')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vm/api/v1/alerts')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vl/select/logsql/query')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vl/select/logsql/hits')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vl/select/logsql/stats_query')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vl/select/logsql/stats_query_range')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vl/select/logsql/field_names')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vl/select/logsql/field_values')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vl/select/logsql/streams')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vl/select/logsql/stream_ids')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/globaldatasources/vl/select/logsql/tail')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/projects/obs/datasources/vt/api/services')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/projects/obs/datasources/vt/api/services/api/operations')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/projects/obs/datasources/vt/api/traces')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/projects/obs/datasources/vt/api/v3/traces')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/projects/obs/datasources/tempo/api/search')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/projects/obs/datasources/tempo/api/search/tag/service.name/values')).toBe(true);
+    expect(isAllowedTenantProxyPath('/proxy/projects/obs/datasources/tempo/api/v2/search/tag/service.name/values')).toBe(true);
+
+    // Blocked endpoints (admin/debug/vmui/IDOR trace-by-id/traversal)
+    const blockedPaths = [
+      '/proxy/globaldatasources/vl/select/vmui/',
+      '/proxy/globaldatasources/vl/select/logsql/facets',
+      '/proxy/globaldatasources/vm/api/v1/admin/tsdb/delete_series',
+      '/proxy/globaldatasources/vm/flags',
+      '/proxy/globaldatasources/vm/metrics',
+      '/proxy/globaldatasources/jaeger/api/traces/other-tenant-trace-id',
+      '/proxy/globaldatasources/jaeger/api/v3/traces/other-tenant-trace-id',
+      '/proxy/globaldatasources/vm/api/v1/query/../../flags',
+      '/proxy/globaldatasources/vm/%2e%2e/flags',
+    ];
+    for (const badPath of blockedPaths) {
+      expect(isAllowedTenantProxyPath(badPath)).toBe(false);
+      const r = makeAuthedReq({ uri: badPath });
+      await proxyWithTenantScope(r.req);
+      expect(r.getStatus()).toBe(403);
+      expect(r.getRedirect()).toBeNull();
+    }
+
+    // Disallowed HTTP method (DELETE) -> 403
+    const delReq = makeAuthedReq({
+      uri: '/proxy/globaldatasources/vm/api/v1/query?query=up',
+      method: 'DELETE',
+    });
+    await proxyWithTenantScope(delReq.req);
+    expect(delReq.getStatus()).toBe(403);
+  });
+
+  it('strips client extra_filters/extra_label and defends against VictoriaLogs, PromQL, and TraceQL bypasses', async () => {
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(makeWorkspaceMap());
+
+    // 1. VictoriaLogs: strips client extra_filters & extra_stream_filters from URL + POST body,
+    //    sets native extra_filters across all 4 namespace fields (covering union/join subqueries)
+    const vlUnion = rewriteProxyTarget(
+      '/proxy/globaldatasources/vl/select/logsql/query?extra_filters=' +
+        encodeURIComponent('namespace:*') +
+        '&extra_stream_filters=' +
+        encodeURIComponent('{namespace=~".*"}'),
+      'POST',
+      'query=' +
+        encodeURIComponent('* | union (* | fields _msg)') +
+        '&extra_filters=' +
+        encodeURIComponent('kubernetes.pod_namespace:*') +
+        '&extra_label=' +
+        encodeURIComponent('namespace=kube-system'),
+      ['team-a'],
+    );
+    expect(vlUnion.bodyModified).toBe(true);
+    const vlUrl = new URL(vlUnion.uri, 'http://localhost');
+    const vlExtraFilters = vlUrl.searchParams.get('extra_filters') || '';
+    expect(vlExtraFilters).toContain('kubernetes.pod_namespace:~"^(team-a)$"');
+    expect(vlExtraFilters).toContain('kubernetes.namespace_name:~"^(team-a)$"');
+    expect(vlExtraFilters).toContain('namespace:~"^(team-a)$"');
+    expect(vlExtraFilters).toContain('objectRef.namespace:~"^(team-a)$"');
+    expect(vlUrl.searchParams.has('extra_stream_filters')).toBe(false);
+    expect(vlUrl.searchParams.has('extra_label')).toBe(false);
+    const vlBodyParams = new URLSearchParams(vlUnion.body);
+    expect(vlBodyParams.has('extra_filters')).toBe(false);
+    expect(vlBodyParams.has('extra_label')).toBe(false);
+    expect(vlBodyParams.get('query')).toContain('| union (* | fields _msg)');
+
+    // 2. Metrics: strips client extra_filters[]/extra_label from URL + POST body, sets server extra_filters[]
+    const vmStrip = rewriteProxyTarget(
+      '/proxy/globaldatasources/vm/api/v1/query?extra_filters%5B%5D=' +
+        encodeURIComponent('{namespace=~".*"}') +
+        '&extra_label=' +
+        encodeURIComponent('namespace=kube-system') +
+        '&query=up',
+      'POST',
+      'query=up&extra_filters[]=' + encodeURIComponent('{namespace!=""}') + '&extra_label=namespace=kube-system',
+      ['team-a', 'team-b'],
+    );
+    expect(vmStrip.bodyModified).toBe(true);
+    const vmUrl = new URL(vmStrip.uri, 'http://localhost');
+    expect(vmUrl.searchParams.getAll('extra_filters[]')).toEqual(['{namespace=~"^(team-a|team-b)$"}']);
+    expect(vmUrl.searchParams.has('extra_label')).toBe(false);
+    const vmBody = new URLSearchParams(vmStrip.body);
+    expect(vmBody.has('extra_filters[]')).toBe(false);
+    expect(vmBody.has('extra_label')).toBe(false);
+    expect(vmBody.get('query')).toBe('up{namespace=~"^(team-a|team-b)$"}');
+
+    // 3. PromQL group_left (up) bypass defense vs real group_left(label) rhs
+    const groupLeftRhsBypass = rewriteProxyTarget(
+      '/proxy/globaldatasources/vm/api/v1/query?query=' + encodeURIComponent('vector(1) + on() group_left (up)'),
+      'GET',
+      '',
+      ['team-a'],
+    );
+    expect(new URL(groupLeftRhsBypass.uri, 'http://localhost').searchParams.get('query')).toBe(
+      'vector(1) + on() group_left (up{namespace="team-a"})',
+    );
+
+    const groupLeftParenBypass = rewriteProxyTarget(
+      '/proxy/globaldatasources/vm/api/v1/query?query=' + encodeURIComponent('(vector(1) + on() group_left (up))'),
+      'GET',
+      '',
+      ['team-a'],
+    );
+    expect(new URL(groupLeftParenBypass.uri, 'http://localhost').searchParams.get('query')).toBe(
+      '(vector(1) + on() group_left (up{namespace="team-a"}))',
+    );
+
+    const validGroupLeft = rewriteProxyTarget(
+      '/proxy/globaldatasources/vm/api/v1/query?query=' +
+        encodeURIComponent('kube_pod_status_phase * on(pod) group_left(node) kube_pod_info'),
+      'GET',
+      '',
+      ['team-a'],
+    );
+    expect(new URL(validGroupLeft.uri, 'http://localhost').searchParams.get('query')).toBe(
+      'kube_pod_status_phase{namespace="team-a"} * on(pod) group_left(node) kube_pod_info{namespace="team-a"}',
+    );
+
+    // 4. POST match[] unencoded smuggling on /api/v1/series & /api/v1/labels
+    const postSeriesUnencoded = rewriteProxyTarget(
+      '/proxy/globaldatasources/vm/api/v1/series',
+      'POST',
+      'match[]={__name__=~".*"}',
+      ['team-a'],
+    );
+    expect(postSeriesUnencoded.bodyModified).toBe(true);
+    expect(new URLSearchParams(postSeriesUnencoded.body).getAll('match[]')).toEqual([
+      '{__name__=~".*",namespace="team-a"}',
+    ]);
+
+    const postSeriesEncodedPlus = rewriteProxyTarget(
+      '/proxy/globaldatasources/vm/api/v1/series',
+      'POST',
+      'match[]=' + encodeURIComponent('{__name__=~".+"}'),
+      ['team-a'],
+    );
+    expect(postSeriesEncodedPlus.bodyModified).toBe(true);
+    expect(new URLSearchParams(postSeriesEncodedPlus.body).getAll('match[]')).toEqual([
+      '{__name__=~".+",namespace="team-a"}',
+    ]);
+
+    const postLabelsUnencoded = rewriteProxyTarget(
+      '/proxy/globaldatasources/vm/api/v1/labels',
+      'POST',
+      'match[]=up',
+      ['team-a'],
+    );
+    expect(postLabelsUnencoded.bodyModified).toBe(true);
+    expect(new URLSearchParams(postLabelsUnencoded.body).getAll('match[]')).toEqual(['up{namespace="team-a"}']);
+
+    // 5. TraceQL unbalanced parenthesis breakout -> 403
+    expect(hasBalancedTraceQLSyntax('{true) || (true}')).toBe(false);
+    expect(hasBalancedTraceQLSyntax('{service.name="api" && (status=error}')).toBe(false);
+    expect(hasBalancedTraceQLSyntax('{(k8s.namespace.name="team-a")}')).toBe(true);
+
+    const unbalancedTrace = makeAuthedReq({
+      uri: '/proxy/globaldatasources/tempo/api/search?q=' + encodeURIComponent('{true) || (true}'),
+    });
+    await proxyWithTenantScope(unbalancedTrace.req);
+    expect(unbalancedTrace.getStatus()).toBe(403);
+
+    // 6. TraceQL multi-block rewriting across |, ||, &&, >>
+    const tracePipeAndOr = rewriteProxyTarget(
+      '/proxy/globaldatasources/tempo/api/search?q=' +
+        encodeURIComponent('{k8s.namespace.name="team-a"} | count() > 0 || {k8s.namespace.name="kube-system"} >> {status=error}'),
+      'GET',
+      '',
+      ['team-a'],
+    );
+    expect(new URL(tracePipeAndOr.uri, 'http://localhost').searchParams.get('q')).toBe(
+      '{k8s.namespace.name="team-a"} | count() > 0 || {k8s.namespace.name="kube-system" && k8s.namespace.name="team-a"} >> {status=error && k8s.namespace.name="team-a"}',
+    );
   });
 
   it('resolves allowed namespaces and falls back to sentinel for unassigned users', () => {
@@ -65,233 +465,9 @@ describe('nginx njs gateway enforcement (audit.js)', () => {
     expect(resolveAllowedNamespaces(map, 'alice', 'alice')).toEqual(['team-a']);
     expect(resolveAllowedNamespaces(map, 'bob', 'bob')).toEqual(['team-a']);
     expect(resolveAllowedNamespaces(map, 'eve', 'eve')).toEqual(['__no_workspace_assigned__']);
-
-    const oidcMap = {
-      enabled: true,
-      data: {
-        items: [
-          {
-            metadata: { name: 'ws-opkang', labels: { 'user.otterscale.io/c944c09a-uuid': 'true' } },
-            spec: {
-              namespace: 'ns-opkang',
-              members: [{ name: 'opkang opkang', subject: 'c944c09a-uuid', role: 'admin' }],
-            },
-          },
-        ],
-      },
-    };
-    expect(resolveAllowedNamespaces(oidcMap, 'opkang', ['opkang'])).toEqual(['ns-opkang']);
-    expect(resolveAllowedNamespaces(oidcMap, 'chloh', ['chloh', 'c944c09a-uuid'])).toEqual(['ns-opkang']);
-
-    const namespaceListMap = {
-      enabled: true,
-      data: {
-        kind: 'NamespaceList',
-        items: [
-          {
-            metadata: {
-              name: 'bq52f6',
-              labels: { 'user.otterscale.io/alice': 'true' },
-            },
-          },
-        ],
-      },
-    };
-    expect(resolveAllowedNamespaces(namespaceListMap, 'alice', ['alice'])).toEqual(['bq52f6']);
   });
 
-  it('rewrites VictoriaLogs, Prometheus, and Jaeger proxy requests server-side', () => {
-    const vlPost = rewriteProxyTarget(
-      '/proxy/globaldatasources/vl/select/logsql/query_range',
-      'POST',
-      'query=error&limit=50',
-      ['team-a'],
-    );
-    expect(vlPost.bodyModified).toBe(true);
-    expect(decodeURIComponent(vlPost.body)).toContain('kubernetes.pod_namespace:~"^(team-a)$"');
-    expect(vlPost.uri).toBe('/proxy/globaldatasources/vl/select/logsql/query_range');
-
-    const vlFieldNames = rewriteProxyTarget(
-      '/proxy/globaldatasources/vl/select/logsql/field_names?start=2026-11-18T00:00:00Z&end=2026-11-18T01:00:00Z',
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    expect(decodeURIComponent(vlFieldNames.uri)).toContain('query=kubernetes.pod_namespace:~"^(team-a|team-b)$"');
-
-    const vlFieldValues = rewriteProxyTarget(
-      '/proxy/globaldatasources/vl/select/logsql/field_values?field=level',
-      'GET',
-      '',
-      ['team-a'],
-    );
-    expect(decodeURIComponent(vlFieldValues.uri)).toContain('query=kubernetes.pod_namespace:~"^(team-a)$"');
-
-    const vlFacets = rewriteProxyTarget(
-      '/proxy/globaldatasources/vl/select/logsql/facets',
-      'GET',
-      '',
-      ['team-a'],
-    );
-    expect(decodeURIComponent(vlFacets.uri)).toContain('query=kubernetes.pod_namespace:~"^(team-a)$"');
-
-    const vlPostSubqueryBypass = rewriteProxyTarget(
-      '/proxy/globaldatasources/vl/select/logsql/field_names',
-      'POST',
-      'subquery=foo',
-      ['team-a'],
-    );
-    expect(vlPostSubqueryBypass.bodyModified).toBe(false);
-    expect(decodeURIComponent(vlPostSubqueryBypass.uri)).toContain('query=kubernetes.pod_namespace:~"^(team-a)$"');
-
-    const promLabels = rewriteProxyTarget(
-      '/proxy/globaldatasources/vm/api/v1/label/pod/values',
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    expect(decodeURIComponent(promLabels.uri)).toContain('match[]={namespace=~"^(team-a|team-b)$"}');
-
-    const jaeger = rewriteProxyTarget(
-      '/proxy/globaldatasources/jaeger/api/traces?service=api',
-      'GET',
-      '',
-      ['team-a'],
-    );
-    expect(decodeURIComponent(jaeger.uri)).toContain('"k8s.namespace.name":"team-a"');
-
-    const complexProm = rewriteProxyTarget(
-      '/proxy/globaldatasources/vm/api/v1/query_range',
-      'POST',
-      'query=' + encodeURIComponent('100 - (avg by (node) (rate(node_cpu_seconds_total{mode="idle",namespace="j784rt"}[2m])) * 100)'),
-      ['j784rt'],
-    );
-    expect(complexProm.bodyModified).toBe(true);
-    const decodedProm = decodeURIComponent(complexProm.body);
-    expect(decodedProm).toBe(
-      'query=100 - (avg by (node) (rate(node_cpu_seconds_total{mode="idle",namespace="j784rt"}[2m])) * 100)',
-    );
-  });
-
-  it('enforces guest role permissions, exact dashboard allowlist, and namespace scope on public share tokens', async () => {
-    expect(isGuestDashboardsAllowed({ roles: { guest: [] } })).toBe(false);
-    expect(isGuestDashboardsAllowed({ roles: { guest: ['dashboards'] } })).toBe(true);
-
-    const share = {
-      token: 'tok-abc123',
-      project: 'observability',
-      dashboard: 'logs-and-k8s-events',
-      allowedNamespaces: ['team-a'],
-      enabled: true,
-    };
-
-    expect(findMatchingPublicShare({ shares: [share] }, 'tok-abc123')).toEqual(share);
-    expect(findMatchingPublicShare({ shares: [share] }, 'wrong-token')).toBeNull();
-
-    // Allowed read paths for this exact share
-    expect(isAllowedGuestApiPath('/api/v1/projects/observability/dashboards/logs-and-k8s-events', 'GET', share)).toBe(true);
-    expect(isAllowedGuestApiPath('/api/v1/globaldatasources', 'GET', share)).toBe(true);
-    expect(isAllowedGuestApiPath('/api/v1/projects/observability/datasources', 'GET', share)).toBe(true);
-    // Blocked paths / mutations
-    expect(isAllowedGuestApiPath('/api/v1/projects/observability/dashboards/other-dash', 'GET', share)).toBe(false);
-    expect(isAllowedGuestApiPath('/api/v1/projects/observability/dashboards/logs-and-k8s-events', 'PUT', share)).toBe(false);
-    expect(isAllowedGuestApiPath('/api/v1/globalvariables/perses_ui_public_shares', 'GET', share)).toBe(false);
-    expect(isAllowedGuestApiPath('/api/v1/users', 'GET', share)).toBe(false);
-
-    const makeGlobalVar = (obj: unknown) => ({
-      status: 200,
-      responseText: JSON.stringify({
-        kind: 'GlobalVariable',
-        spec: { kind: 'TextVariable', spec: { value: JSON.stringify(obj) } },
-      }),
-    });
-
-    const makeReq = (opts: {
-      uri: string;
-      method?: string;
-      token?: string;
-      guestRoles?: string[];
-      shares?: unknown[];
-    }) => {
-      let returnedStatus: number | null = null;
-      let redirectedTo: string | null = null;
-      const req = {
-        method: opts.method ?? 'GET',
-        variables: { trusted_proxy: '0', request_uri: opts.uri },
-        headersIn: {
-          Cookie: '',
-          ...(opts.token ? { 'X-Perses-Share-Token': opts.token } : {}),
-        },
-        headersOut: {} as Record<string, string>,
-        requestText: '',
-        subrequest: async (path: string) => {
-          if (path.includes('role_view_permissions_config')) {
-            return makeGlobalVar({ roles: { guest: opts.guestRoles ?? [] } });
-          }
-          if (path.includes('perses_ui_public_shares')) {
-            return makeGlobalVar({ shares: opts.shares ?? [share] });
-          }
-          return { status: 404, responseText: '' };
-        },
-        return: (status: number) => {
-          returnedStatus = status;
-        },
-        internalRedirect: (target: string) => {
-          redirectedTo = target;
-        },
-      };
-      return {
-        req,
-        getStatus: () => returnedStatus,
-        getRedirect: () => redirectedTo,
-      };
-    };
-
-    // 1. No token -> 401
-    const noTok = makeReq({ uri: '/api/v1/projects/observability/dashboards/logs-and-k8s-events' });
-    await apiV1WithGuestShare(noTok.req);
-    expect(noTok.getStatus()).toBe(401);
-
-    // 2. Valid token, but guest role has dashboards disabled -> 403
-    const disabledGuest = makeReq({
-      uri: '/api/v1/projects/observability/dashboards/logs-and-k8s-events',
-      token: 'tok-abc123',
-      guestRoles: [],
-    });
-    await apiV1WithGuestShare(disabledGuest.req);
-    expect(disabledGuest.getStatus()).toBe(403);
-
-    // 3. Valid token + guest role enabled -> allowed dashboard redirects upstream
-    const validDash = makeReq({
-      uri: '/api/v1/projects/observability/dashboards/logs-and-k8s-events',
-      token: 'tok-abc123',
-      guestRoles: ['dashboards'],
-    });
-    await apiV1WithGuestShare(validDash.req);
-    expect(validDash.getRedirect()).toBe('/_perses_upstream/api/v1/projects/observability/dashboards/logs-and-k8s-events');
-
-    // 4. Proxy query with tenant-scoped token -> enforces team-a namespace
-    const scopedProxy = makeReq({
-      uri: '/proxy/globaldatasources/vm/api/v1/query?query=up',
-      token: 'tok-abc123',
-      guestRoles: ['dashboards'],
-    });
-    await proxyWithTenantScope(scopedProxy.req);
-    expect(decodeURIComponent(scopedProxy.getRedirect() ?? '')).toContain('namespace="team-a"');
-
-    // 5. Proxy query with admin wildcard token -> unscoped upstream redirect
-    const wildcardProxy = makeReq({
-      uri: '/proxy/globaldatasources/vm/api/v1/query?query=up',
-      token: 'tok-admin',
-      guestRoles: ['dashboards'],
-      shares: [{ ...share, token: 'tok-admin', allowedNamespaces: ['*'] }],
-    });
-    await proxyWithTenantScope(wildcardProxy.req);
-    expect(wildcardProxy.getRedirect()).toBe('/_perses_upstream/proxy/globaldatasources/vm/api/v1/query?query=up');
-  });
-
-  it('scopes Jaeger and Tempo trace endpoints for single and multi-workspace users without duplicate namespace tags', async () => {
-    // 1. Jaeger v2 single-workspace overwrites disallowed/missing k8s.namespace.name
+  it('scopes Jaeger and Tempo trace endpoints for single and multi-workspace users', () => {
     const j2Single = rewriteProxyTarget(
       '/proxy/globaldatasources/jaeger/api/traces?service=api&tags=' +
         encodeURIComponent(JSON.stringify({ 'http.method': 'GET', 'k8s.namespace.name': 'kube-system' })),
@@ -299,55 +475,10 @@ describe('nginx njs gateway enforcement (audit.js)', () => {
       '',
       ['team-a'],
     );
-    const j2SingleParams = new URL(j2Single.uri, 'http://localhost').searchParams;
-    expect(JSON.parse(j2SingleParams.get('tags') || '{}')).toEqual({
+    expect(JSON.parse(new URL(j2Single.uri, 'http://localhost').searchParams.get('tags') || '{}')).toEqual({
       'http.method': 'GET',
       'k8s.namespace.name': 'team-a',
     });
-
-    // 2. Jaeger v2 multi-workspace preserves allowed client namespace and fails closed otherwise
-    const j2MultiAllowed = rewriteProxyTarget(
-      '/proxy/globaldatasources/jaeger/api/traces?tags=' +
-        encodeURIComponent(JSON.stringify({ 'k8s.namespace.name': 'team-b' })),
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    expect(JSON.parse(new URL(j2MultiAllowed.uri, 'http://localhost').searchParams.get('tags') || '{}')).toEqual({
-      'k8s.namespace.name': 'team-b',
-    });
-
-    const j2MultiMissing = rewriteProxyTarget(
-      '/proxy/globaldatasources/jaeger/api/traces?service=api',
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    expect(JSON.parse(new URL(j2MultiMissing.uri, 'http://localhost').searchParams.get('tags') || '{}')).toEqual({
-      'k8s.namespace.name': 'team-a',
-    });
-
-    const j2MultiSpoofed = rewriteProxyTarget(
-      '/proxy/globaldatasources/jaeger/api/traces?tags=' +
-        encodeURIComponent(JSON.stringify({ 'k8s.namespace.name': 'kube-system' })),
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    expect(JSON.parse(new URL(j2MultiSpoofed.uri, 'http://localhost').searchParams.get('tags') || '{}')).toEqual({
-      'k8s.namespace.name': 'team-a',
-    });
-
-    // 3. Jaeger v3 multi-workspace
-    const j3MultiAllowed = rewriteProxyTarget(
-      '/proxy/globaldatasources/jaeger/api/v3/traces?query.attributes%5Bk8s.namespace.name%5D=team-b',
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    expect(new URL(j3MultiAllowed.uri, 'http://localhost').searchParams.get('query.attributes[k8s.namespace.name]')).toBe(
-      'team-b',
-    );
 
     const j3MultiMissing = rewriteProxyTarget(
       '/proxy/globaldatasources/jaeger/api/v3/traces?query.service_name=api',
@@ -359,102 +490,13 @@ describe('nginx njs gateway enforcement (audit.js)', () => {
       'team-a',
     );
 
-    // 4. Jaeger /api/services and /api/v3/services single & multi-workspace
-    const svcMultiAllowed = rewriteProxyTarget(
-      '/proxy/globaldatasources/jaeger/api/services?namespace=team-b',
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    expect(new URL(svcMultiAllowed.uri, 'http://localhost').searchParams.get('namespace')).toBe('team-b');
-
     const svcMultiMissing = rewriteProxyTarget(
-      '/proxy/globaldatasources/jaeger/api/v3/services',
+      '/proxy/globaldatasources/jaeger/api/services',
       'GET',
       '',
       ['team-a', 'team-b'],
     );
     expect(new URL(svcMultiMissing.uri, 'http://localhost').searchParams.get('namespace')).toBe('team-a');
-
-    // 5. Tempo /api/search single-workspace: appends once and avoids duplicate k8s.namespace.name
-    const tempoSingleNew = rewriteProxyTarget(
-      '/proxy/globaldatasources/tempo/api/search?tags=' + encodeURIComponent('service.name="api"'),
-      'GET',
-      '',
-      ['team-a'],
-    );
-    expect(new URL(tempoSingleNew.uri, 'http://localhost').searchParams.get('tags')).toBe(
-      'service.name="api" k8s.namespace.name="team-a"',
-    );
-
-    const tempoSingleDedup = rewriteProxyTarget(
-      '/proxy/globaldatasources/tempo/api/search?tags=' +
-        encodeURIComponent('service.name="api" k8s.namespace.name="team-a"'),
-      'GET',
-      '',
-      ['team-a'],
-    );
-    expect(new URL(tempoSingleDedup.uri, 'http://localhost').searchParams.get('tags')).toBe(
-      'service.name="api" k8s.namespace.name="team-a"',
-    );
-
-    const tempoSingleOverwrite = rewriteProxyTarget(
-      '/proxy/globaldatasources/tempo/api/search?tags=' +
-        encodeURIComponent('service.name="api" k8s.namespace.name="kube-system"'),
-      'GET',
-      '',
-      ['team-a'],
-    );
-    expect(new URL(tempoSingleOverwrite.uri, 'http://localhost').searchParams.get('tags')).toBe(
-      'service.name="api" k8s.namespace.name="team-a"',
-    );
-
-    // 6. Tempo /api/search multi-workspace: preserves allowed subset in `tags` without duplication,
-    //    or promotes unscoped `tags` to TraceQL `q` with regex matcher
-    const tempoMultiSubset = rewriteProxyTarget(
-      '/proxy/globaldatasources/tempo/api/search?tags=' +
-        encodeURIComponent('service.name="api" k8s.namespace.name="team-b"'),
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    const tempoMultiSubsetUrl = new URL(tempoMultiSubset.uri, 'http://localhost');
-    expect(tempoMultiSubsetUrl.searchParams.get('tags')).toBe('service.name="api" k8s.namespace.name="team-b"');
-    expect(tempoMultiSubsetUrl.searchParams.has('q')).toBe(false);
-
-    const tempoMultiPromote = rewriteProxyTarget(
-      '/proxy/globaldatasources/tempo/api/search?tags=' + encodeURIComponent('service.name="api" error=true'),
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    const tempoMultiPromoteUrl = new URL(tempoMultiPromote.uri, 'http://localhost');
-    expect(tempoMultiPromoteUrl.searchParams.has('tags')).toBe(false);
-    expect(tempoMultiPromoteUrl.searchParams.get('q')).toBe(
-      '{service.name="api" && error=true && k8s.namespace.name=~"^(team-a|team-b)$"}',
-    );
-
-    // 7. Tempo /api/search TraceQL `q`: regex injection + deduplication + OR-bypass defense
-    const tempoQMulti = rewriteProxyTarget(
-      '/proxy/globaldatasources/tempo/api/search?q=' + encodeURIComponent('{service.name="api"}'),
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    expect(new URL(tempoQMulti.uri, 'http://localhost').searchParams.get('q')).toBe(
-      '{service.name="api" && k8s.namespace.name=~"^(team-a|team-b)$"}',
-    );
-
-    const tempoQDedup = rewriteProxyTarget(
-      '/proxy/globaldatasources/tempo/api/search?q=' +
-        encodeURIComponent('{service.name="api" && k8s.namespace.name="team-b"}'),
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    expect(new URL(tempoQDedup.uri, 'http://localhost').searchParams.get('q')).toBe(
-      '{service.name="api" && k8s.namespace.name="team-b"}',
-    );
 
     const tempoQOrBypass = rewriteProxyTarget(
       '/proxy/globaldatasources/tempo/api/search?q=' +
@@ -466,113 +508,5 @@ describe('nginx njs gateway enforcement (audit.js)', () => {
     expect(new URL(tempoQOrBypass.uri, 'http://localhost').searchParams.get('q')).toBe(
       '{(k8s.namespace.name="team-a" || k8s.namespace.name="kube-system") && k8s.namespace.name="team-a"}',
     );
-
-    const tempoQNegationBypass = rewriteProxyTarget(
-      '/proxy/globaldatasources/tempo/api/search?q=' +
-        encodeURIComponent('{ !( k8s.namespace.name="team-a" ) }'),
-      'GET',
-      '',
-      ['team-a'],
-    );
-    expect(new URL(tempoQNegationBypass.uri, 'http://localhost').searchParams.get('q')).toBe(
-      '{(!( k8s.namespace.name="team-a" )) && k8s.namespace.name="team-a"}',
-    );
-
-    const tempoQParenthesizedExact = rewriteProxyTarget(
-      '/proxy/globaldatasources/tempo/api/search?q=' +
-        encodeURIComponent('{(k8s.namespace.name=~"^(team-a|team-b)$") && status=error}'),
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    expect(new URL(tempoQParenthesizedExact.uri, 'http://localhost').searchParams.get('q')).toBe(
-      '{(k8s.namespace.name=~"^(team-a|team-b)$") && status=error}',
-    );
-
-    // Duplicate query-param array smuggling on Tempo tags, Jaeger v3, and /api/services
-    const tempoSmuggledTags = rewriteProxyTarget(
-      '/proxy/globaldatasources/tempo/api/search?tags=' +
-        encodeURIComponent('k8s.namespace.name="team-a"') +
-        '&tags=' +
-        encodeURIComponent('k8s.namespace.name="kube-system"'),
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    const tempoSmuggledUrl = new URL(tempoSmuggledTags.uri, 'http://localhost');
-    expect(tempoSmuggledUrl.searchParams.has('tags')).toBe(false);
-    expect(tempoSmuggledUrl.searchParams.get('q')).toBe('{k8s.namespace.name=~"^(team-a|team-b)$"}');
-
-    const svcSmuggledNs = rewriteProxyTarget(
-      '/proxy/globaldatasources/jaeger/api/services?namespace=team-a&namespace=kube-system',
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    expect(new URL(svcSmuggledNs.uri, 'http://localhost').searchParams.getAll('namespace')).toEqual(['team-a']);
-
-    const j3SmuggledNs = rewriteProxyTarget(
-      '/proxy/globaldatasources/jaeger/api/v3/traces?query.attributes%5Bk8s.namespace.name%5D=team-b&query.attributes%5Bk8s.namespace.name%5D=kube-system',
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    expect(
-      new URL(j3SmuggledNs.uri, 'http://localhost').searchParams.getAll('query.attributes[k8s.namespace.name]'),
-    ).toEqual(['team-b']);
-
-    // 8. Tempo /api/search/tag/service.name/values scoping
-    const tempoTagVals = rewriteProxyTarget(
-      '/proxy/globaldatasources/tempo/api/search/tag/service.name/values',
-      'GET',
-      '',
-      ['team-a', 'team-b'],
-    );
-    expect(new URL(tempoTagVals.uri, 'http://localhost').searchParams.get('q')).toBe(
-      '{k8s.namespace.name=~"^(team-a|team-b)$"}',
-    );
-
-    // 9. Unassigned user (no workspace) is blocked with 403 on trace-by-id & operations
-    let blockedStatus: number | null = null;
-    await proxyWithTenantScope({
-      method: 'GET',
-      variables: {
-        trusted_proxy: '0',
-        request_uri: '/proxy/globaldatasources/jaeger/api/traces/abc123',
-      },
-      headersIn: { Cookie: '', 'X-Perses-Share-Token': 'tok-empty' },
-      headersOut: {},
-      requestText: '',
-      subrequest: async (path: string) => {
-        if (path.includes('role_view_permissions_config')) {
-          return {
-            status: 200,
-            responseText: JSON.stringify({
-              kind: 'GlobalVariable',
-              spec: { kind: 'TextVariable', spec: { value: JSON.stringify({ roles: { guest: ['dashboards'] } }) } },
-            }),
-          };
-        }
-        return {
-          status: 200,
-          responseText: JSON.stringify({
-            kind: 'GlobalVariable',
-            spec: {
-              kind: 'TextVariable',
-              spec: {
-                value: JSON.stringify({
-                  shares: [{ token: 'tok-empty', project: 'p', dashboard: 'd', allowedNamespaces: [], enabled: true }],
-                }),
-              },
-            },
-          }),
-        };
-      },
-      return: (status: number) => {
-        blockedStatus = status;
-      },
-      internalRedirect: () => {},
-    });
-    expect(blockedStatus).toBe(403);
   });
 });

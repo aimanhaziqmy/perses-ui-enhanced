@@ -1,0 +1,22 @@
+perses-ui-enhanced
+Copyright 2026 perses-ui-enhanced contributors
+
+This product includes or integrates software from the following third-party projects:
+
+1. Perses (https://perses.dev / https://github.com/perses/perses)
+   Licensed under the Apache License, Version 2.0.
+
+2. Apache ECharts (https://echarts.apache.org/)
+   Licensed under the Apache License, Version 2.0.
+
+3. VictoriaMetrics, VictoriaLogs, and VictoriaTraces (https://victoriametrics.com/)
+   Licensed under the Apache License, Version 2.0.
+
+4. Jaeger (https://www.jaegertracing.io/)
+   Licensed under the Apache License, Version 2.0.
+
+5. Inter Font (@fontsource/inter, https://rsms.me/inter/)
+   Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
+
+Note: Enabling `vmauth.enterpriseEnabled: true` in the Helm chart requires a commercial
+VictoriaMetrics Enterprise license for `vmauth`.

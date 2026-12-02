@@ -16,6 +16,7 @@ import {
   saveClusterSiteBranding,
 } from '@/lib/api/branding';
 import { setActivePublicShareToken } from '@/lib/api/http';
+import { isPublicShareFeatureEnabled } from '@/lib/api/publicShares';
 import { queryKeys } from '@/lib/api/queryKeys';
 import { fetchPersesGlobalRoleBindings, fetchUserPermissions, getUiCapabilities } from '@/lib/api/rbac';
 import {
@@ -45,8 +46,9 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
   const activeViewKey = viewKeyFromNavKey(activeKey);
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const isEmbedRoute = location.pathname.startsWith('/embed/') || searchParams.get('embed') === '1';
-  const shareToken = isEmbedRoute ? (searchParams.get('share') || '').trim() : '';
-  const isPublicEmbed = isEmbedRoute && Boolean(shareToken);
+  const publicShareEnabled = isPublicShareFeatureEnabled();
+  const shareToken = isEmbedRoute && publicShareEnabled ? (searchParams.get('share') || '').trim() : '';
+  const isPublicEmbed = isEmbedRoute && publicShareEnabled && Boolean(shareToken);
 
   // Set synchronously so initial embed fetches include X-Perses-Share-Token
   setActivePublicShareToken(shareToken || null);

@@ -40,19 +40,8 @@ data: {}
 {{- else }}
 data:
   {{- if $hasUsers }}
-  01-users.json: |
+  01-roles.json: |
     [
-      {
-        "kind": "User",
-        "metadata": {
-          "name": {{ .Values.persesAuth.nativeAdminUsername | quote }}
-        },
-        "spec": {
-          "nativeProvider": {
-            "password": {{ .Values.persesAuth.nativeAdminPassword | quote }}
-          }
-        }
-      },
       {
         "kind": "GlobalRole",
         "metadata": {
@@ -76,11 +65,11 @@ data:
           "permissions": [
             {
               "actions": ["*"],
-              "scopes": ["Dashboard", "Datasource", "EphemeralDashboard", "Folder", "Project", "Variable"]
+              "scopes": ["Dashboard", "EphemeralDashboard", "Folder", "Project", "Variable"]
             },
             {
               "actions": ["read"],
-              "scopes": ["GlobalDatasource", "GlobalVariable", "Role", "RoleBinding"]
+              "scopes": ["Datasource", "GlobalDatasource", "GlobalVariable", "Role", "RoleBinding"]
             }
           ]
         }
@@ -125,20 +114,6 @@ data:
   {{- if $hasDatasources }}
   02-globaldatasources.json: |
     [
-      {{- if $useVmauth }}
-      {
-        "kind": "GlobalSecret",
-        "metadata": {
-          "name": "vmauth-perses-secret"
-        },
-        "spec": {
-          "basicAuth": {
-            "username": {{ default "perses-readonly" .Values.vmauth.persesUsername | quote }},
-            "password": {{ default "changeme-perses-vmauth" .Values.vmauth.persesPassword | quote }}
-          }
-        }
-      },
-      {{- end }}
       {
         "kind": "GlobalDatasource",
         "metadata": {

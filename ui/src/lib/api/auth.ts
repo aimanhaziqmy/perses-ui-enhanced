@@ -83,6 +83,7 @@ export function getCurrentPersesUserClaims(): { username: string; sub: string } 
         const decoded = decodeBase64UrlJson(candidate);
         const subRaw = typeof decoded?.sub === 'string' ? decoded.sub.trim() : '';
         const usernameRaw =
+          (typeof decoded?.usr === 'string' && decoded.usr.trim()) ||
           (typeof decoded?.preferred_username === 'string' && decoded.preferred_username.trim()) ||
           (typeof decoded?.username === 'string' && decoded.username.trim()) ||
           (typeof decoded?.name === 'string' && decoded.name.trim()) ||

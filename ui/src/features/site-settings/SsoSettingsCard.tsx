@@ -38,8 +38,8 @@ const SSO_PRESETS: Record<
   }
 > = {
   keycloak: {
-    label: 'Keycloak (OIDC / OAuth2)',
-    kind: 'oauth',
+    label: 'Keycloak (OIDC)',
+    kind: 'oidc',
     slugId: 'keycloak',
     displayName: 'Keycloak SSO',
     scopes: ['openid', 'profile', 'email'],
@@ -58,8 +58,8 @@ const SSO_PRESETS: Record<
     loginProp: 'preferred_username',
   },
   google: {
-    label: 'Google Workspace / OAuth2',
-    kind: 'oauth',
+    label: 'Google Workspace (OIDC)',
+    kind: 'oidc',
     slugId: 'google',
     displayName: 'Google SSO',
     scopes: ['openid', 'profile', 'email'],
@@ -124,14 +124,14 @@ export function SsoSettingsCard() {
 
   const generatedYaml = useMemo(() => {
     const scopesYaml = activePreset.scopes.map((s) => `"${s}"`).join(', ');
-    if (preset === 'oidc' || preset === 'google') {
+    if (activePreset.kind === 'oidc') {
       return [
         'perses:',
         '  config:',
         '    security:',
         '      enable_auth: true',
         '      authentication:',
-        '        disable_sign_up: false',
+        '        disable_sign_up: true',
         '        providers:',
         `          enable_native: ${nativeEnabled}`,
         '          oidc:',
@@ -163,7 +163,7 @@ export function SsoSettingsCard() {
       '    security:',
       '      enable_auth: true',
       '      authentication:',
-      '        disable_sign_up: false',
+      '        disable_sign_up: true',
       '        providers:',
       `          enable_native: ${nativeEnabled}`,
       '          oauth:',

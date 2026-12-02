@@ -15,6 +15,8 @@ playwright-report/
 # Keep only the open-source deliverables tracked in git
 /*
 !/.gitignore
+!/LICENSE
+!/NOTICE
 !/README.md
 !/helm/
 /helm/*

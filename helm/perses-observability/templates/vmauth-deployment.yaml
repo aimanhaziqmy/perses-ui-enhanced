@@ -1,4 +1,5 @@
 {{- if .Values.vmauth.enabled }}
+{{- include "perses-observability.validateSecurityDefaults" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -26,12 +27,23 @@ spec:
           image: "{{ .Values.vmauth.image.repository }}:{{ .Values.vmauth.image.tag }}"
           imagePullPolicy: {{ .Values.vmauth.image.pullPolicy }}
           args:
+            - -envflag.enable=true
+            - -envflag.prefix=VM_
             - -auth.config=/etc/vmauth/auth.yml
             - -auth.config.reloadInterval=5s
             - -httpListenAddr=:8427
             - -loggerFormat=json
-            - -flagsAuthKey={{ .Values.vmauth.flagsAuthKey }}
-            - -pprofAuthKey={{ .Values.vmauth.flagsAuthKey }}
+          env:
+            - name: VM_flagsAuthKey
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default "vmauth-config" .Values.vmauth.existingSecret }}
+                  key: flags-auth-key
+            - name: VM_pprofAuthKey
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default "vmauth-config" .Values.vmauth.existingSecret }}
+                  key: flags-auth-key
           ports:
             - name: http
               containerPort: 8427
@@ -59,4 +71,3 @@ spec:
           secret:
             secretName: {{ default "vmauth-config" .Values.vmauth.existingSecret }}
 {{- end }}
-

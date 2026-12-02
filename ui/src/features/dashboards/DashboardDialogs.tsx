@@ -26,7 +26,7 @@ import Check from 'mdi-material-ui/Check';
 import ContentCopy from 'mdi-material-ui/ContentCopy';
 import React from 'react';
 
-import type { PublicShareEntry } from '@/lib/api/publicShares';
+import { type PublicShareEntry, isPublicShareFeatureEnabled } from '@/lib/api/publicShares';
 
 export interface DashboardDialogsProps {
   // Project create/delete
@@ -592,8 +592,13 @@ export function DashboardDialogs({
                       onChange={(e) => onChangeShareVisibility(e.target.value as 'private' | 'public')}
                     >
                       <MenuItem value="private">Private (Requires Login Session)</MenuItem>
-                      <MenuItem value="public" disabled={!isSiteAdmin}>
-                        Public (Guest Role + Token){!isSiteAdmin ? ' — Admin only' : ''}
+                      <MenuItem value="public" disabled={!isSiteAdmin || !isPublicShareFeatureEnabled()}>
+                        Public (Guest Role + Token)
+                        {!isPublicShareFeatureEnabled()
+                          ? ' — Disabled until Go BFF'
+                          : !isSiteAdmin
+                            ? ' — Admin only'
+                            : ''}
                       </MenuItem>
                     </Select>
                   </FormControl>

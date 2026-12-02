@@ -71,6 +71,7 @@ import {
   type PublicSharesConfig,
   fetchPublicShares,
   findShareForTarget,
+  isPublicShareFeatureEnabled,
   revokePublicShare,
   savePublicShares,
   upsertPublicShare,
@@ -254,10 +255,11 @@ export function DashboardsView({
     enabled: !isEmbed,
   });
 
+  const publicShareEnabled = isPublicShareFeatureEnabled();
   const { data: publicSharesConfig = { shares: [] } } = useQuery<PublicSharesConfig, Error>({
     queryKey: queryKeys.publicShares,
     queryFn: fetchPublicShares,
-    enabled: !isEmbed && isSiteAdmin,
+    enabled: !isEmbed && isSiteAdmin && publicShareEnabled,
     retry: false,
   });
 
@@ -398,7 +400,7 @@ export function DashboardsView({
 
   useEffect(() => {
     if (activePublicShare) {
-      setShareNamespaceScope(activePublicShare.allowedNamespaces[0] || '*');
+      setShareNamespaceScope(activePublicShare.allowedNamespaces[0] || '');
     }
   }, [activePublicShare]);
 
@@ -409,13 +411,21 @@ export function DashboardsView({
     setSharePanelKey(firstPanel);
     setShareVisibility('private');
     setShareBare(false);
-    setShareNamespaceScope('*');
+    setShareNamespaceScope(availableNamespaces[0] || '');
     setShareError(null);
     setShareCopied(null);
   };
 
   const handlePublishPublicShare = async () => {
     if (!shareTarget || !isSiteAdmin) return;
+    if (!publicShareEnabled) {
+      setShareError('Public unauthenticated dashboard shares are disabled until Phase 1 Go BFF.');
+      return;
+    }
+    if (!shareNamespaceScope) {
+      setShareError('Select an explicit namespace scope before publishing.');
+      return;
+    }
     setShareSaving(true);
     setShareError(null);
     try {
@@ -423,7 +433,7 @@ export function DashboardsView({
         project: shareTarget.project,
         dashboard: shareTarget.dashboard.metadata.name,
         panel: shareScope === 'panel' ? sharePanelKey : undefined,
-        allowedNamespaces: [shareNamespaceScope || '*'],
+        allowedNamespaces: [shareNamespaceScope],
         createdBy: currentUsername || 'admin',
       });
       const saved = await savePublicShares(nextConfig);

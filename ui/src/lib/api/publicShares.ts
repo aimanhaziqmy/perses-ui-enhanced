@@ -1,5 +1,3 @@
-import { fetchGlobalJsonConfig, saveGlobalJsonConfig } from '@/lib/api/http';
-
 export interface PublicShareEntry {
   token: string;
   project: string;
@@ -16,8 +14,11 @@ export interface PublicSharesConfig {
 }
 
 export const PUBLIC_SHARES_VAR_NAME = 'perses_ui_public_shares';
-const PUBLIC_SHARES_STORAGE_KEY = 'perses-ui-public-shares';
 const EMPTY_PUBLIC_SHARES: PublicSharesConfig = { shares: [] };
+
+export function isPublicShareFeatureEnabled(): boolean {
+  return false;
+}
 
 export function normalizePublicSharesConfig(raw: unknown): PublicSharesConfig {
   const obj = raw && typeof raw === 'object' ? (raw as Partial<PublicSharesConfig>) : null;
@@ -44,7 +45,7 @@ export function normalizePublicSharesConfig(raw: unknown): PublicSharesConfig {
       project,
       dashboard,
       ...(panel ? { panel } : {}),
-      allowedNamespaces: allowedNamespaces.length > 0 ? allowedNamespaces : ['*'],
+      allowedNamespaces,
       enabled: item.enabled !== false,
       createdBy: typeof item.createdBy === 'string' ? item.createdBy : '',
       createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
@@ -55,35 +56,23 @@ export function normalizePublicSharesConfig(raw: unknown): PublicSharesConfig {
 }
 
 export function generateShareToken(): string {
-  const bytes = new Uint8Array(18);
-  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
-    globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
+  if (typeof globalThis.crypto === 'undefined' || typeof globalThis.crypto.getRandomValues !== 'function') {
+    throw new Error('Web Crypto API is required to generate secure share tokens');
   }
+  const bytes = new Uint8Array(18);
+  globalThis.crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export async function fetchPublicShares(): Promise<PublicSharesConfig> {
-  return fetchGlobalJsonConfig<PublicSharesConfig>(
-    PUBLIC_SHARES_VAR_NAME,
-    PUBLIC_SHARES_STORAGE_KEY,
-    normalizePublicSharesConfig,
-    EMPTY_PUBLIC_SHARES,
-  );
+  if (!isPublicShareFeatureEnabled()) {
+    return EMPTY_PUBLIC_SHARES;
+  }
+  return EMPTY_PUBLIC_SHARES;
 }
 
-export async function savePublicShares(config: PublicSharesConfig): Promise<PublicSharesConfig> {
-  const normalized = normalizePublicSharesConfig(config);
-  return saveGlobalJsonConfig<PublicSharesConfig>(
-    PUBLIC_SHARES_VAR_NAME,
-    PUBLIC_SHARES_STORAGE_KEY,
-    normalized,
-    'Public Dashboard Shares',
-    'Managed by Perses UI Enhanced — published public dashboard/panel embed share tokens and namespace scopes',
-  );
+export async function savePublicShares(_config: PublicSharesConfig): Promise<PublicSharesConfig> {
+  throw new Error('Public unauthenticated dashboard shares are disabled until Phase 1 Go BFF.');
 }
 
 export function findShareForTarget(
@@ -104,12 +93,15 @@ export function upsertPublicShare(
 ): { config: PublicSharesConfig; entry: PublicShareEntry } {
   const targetPanel = entry.panel?.trim() || undefined;
   const existing = findShareForTarget(config, entry.project, entry.dashboard, targetPanel);
+  const normalizedNs = Array.from(
+    new Set(entry.allowedNamespaces.map((ns) => ns.trim()).filter(Boolean)),
+  );
   const nextEntry: PublicShareEntry = {
     token: entry.token?.trim() || existing?.token || generateShareToken(),
     project: entry.project,
     dashboard: entry.dashboard,
     ...(targetPanel ? { panel: targetPanel } : {}),
-    allowedNamespaces: entry.allowedNamespaces.length > 0 ? entry.allowedNamespaces : ['*'],
+    allowedNamespaces: normalizedNs,
     enabled: true,
     createdBy: entry.createdBy,
     createdAt: new Date().toISOString(),
