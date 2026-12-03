@@ -1,4 +1,4 @@
-import { fetchGlobalJsonConfig, saveGlobalJsonConfig } from '@/lib/api/http';
+import { persesFetchFn, saveGlobalJsonConfig } from '@/lib/api/http';
 
 export interface SiteBrandingConfig {
   appName: string;
@@ -65,19 +65,26 @@ export function setLocalSiteBranding(cfg: SiteBrandingConfig): SiteBrandingConfi
   return normalized;
 }
 
-export async function fetchClusterSiteBranding(): Promise<SiteBrandingConfig> {
+export async function fetchPublicSiteBranding(): Promise<SiteBrandingConfig> {
   const local = getLocalSiteBranding();
-  return fetchGlobalJsonConfig(
-    SITE_BRANDING_VAR_NAME,
-    SITE_BRANDING_STORAGE_KEY,
-    (raw) => {
-      const normalized = normalizeBranding(raw as Partial<SiteBrandingConfig>);
-      applySiteBrandingToDocument(normalized);
-      return normalized;
-    },
-    local,
-    { allowUnauthorizedFallback: true },
-  );
+  try {
+    const res = await persesFetchFn('/api/public/branding', {
+      method: 'GET',
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) {
+      return local;
+    }
+    const raw = (await res.json()) as Partial<SiteBrandingConfig>;
+    return setLocalSiteBranding(raw as SiteBrandingConfig);
+  } catch {
+    return local;
+  }
+}
+
+export function fetchClusterSiteBranding(): Promise<SiteBrandingConfig> {
+  return fetchPublicSiteBranding();
 }
 
 export async function saveClusterSiteBranding(cfg: SiteBrandingConfig): Promise<SiteBrandingConfig> {

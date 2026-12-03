@@ -16,7 +16,7 @@ keywords:
   - kubernetes
   - multitenant
 maintainers:
-  - name: perses-ui-enhanced maintainers
+  - name: observability-ui maintainers
 dependencies:
   - name: victoria-metrics-single
     version: "0.51.0"

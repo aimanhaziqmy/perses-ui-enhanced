@@ -116,6 +116,12 @@ unless security.allowInsecureDefaults is explicitly enabled.
         {{- fail "SECURITY ERROR: persesAuth.nativeAdminPassword uses an insecure default. Override it (or set security.allowInsecureDefaults=true for local dev)." -}}
       {{- end -}}
     {{- end -}}
+    {{- if and .Values.observabilityUi.enabled (not .Values.persesAuth.bffExistingSecret) -}}
+      {{- $bffPw := default "" .Values.persesAuth.bffReaderPassword -}}
+      {{- if or (empty $bffPw) (contains "changeme" (lower $bffPw)) -}}
+        {{- fail "SECURITY ERROR: persesAuth.bffReaderPassword uses an insecure default. Override it (or set security.allowInsecureDefaults=true for local dev)." -}}
+      {{- end -}}
+    {{- end -}}
   {{- end -}}
   {{- if .Values.vmauth.enabled -}}
     {{- if not .Values.vmauth.existingSecret -}}

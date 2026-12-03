@@ -1,6 +1,22 @@
 import { fetchJson } from '@perses-dev/client';
 
 import { apiGetJson, persesFetchFn } from '@/lib/api/http';
+import type { UserWorkspaceScope } from '@/lib/api/workspace';
+
+export interface SessionMeResponse {
+  authenticated: boolean;
+  authEnabled: boolean;
+  username?: string;
+  sub?: string;
+  isSiteAdmin: boolean;
+  roles?: string[];
+  allowedViews?: string[];
+  workspaceIsolationEnabled: boolean;
+  workspaces?: UserWorkspaceScope[];
+  allowedNamespaces?: string[];
+  availableNamespaces?: string[];
+  oidcEndSessionEnabled?: boolean;
+}
 
 export interface PersesHealthResponse {
   buildTime?: string;
@@ -137,16 +153,30 @@ export async function loginNative(login: string, password: string): Promise<void
   }
 }
 
-export async function logoutPerses(): Promise<void> {
+export function fetchSessionMe(): Promise<SessionMeResponse> {
+  return apiGetJson<SessionMeResponse>('/api/me');
+}
+
+export async function logoutPerses(): Promise<{ loggedOut: boolean; endSessionUrl?: string }> {
   try {
     window.sessionStorage.removeItem(CURRENT_USER_STORAGE_KEY);
   } catch {
     // Ignore storage errors
   }
-  await persesFetchFn('/api/auth/logout', {
-    method: 'GET',
+  const res = await persesFetchFn('/api/auth/logout', {
+    method: 'POST',
     credentials: 'include',
+    headers: { Accept: 'application/json' },
   });
+  try {
+    const data = (await res.json()) as { loggedOut?: boolean; endSessionUrl?: string };
+    return {
+      loggedOut: data.loggedOut !== false,
+      endSessionUrl: typeof data.endSessionUrl === 'string' && data.endSessionUrl.trim() ? data.endSessionUrl.trim() : undefined,
+    };
+  } catch {
+    return { loggedOut: res.ok };
+  }
 }
 
 export function fetchPersesPlugins(): Promise<PersesPluginModuleResource[]> {

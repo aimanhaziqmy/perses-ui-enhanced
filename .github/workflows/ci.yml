@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  gateway:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui/gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.4'
+          cache-dependency-path: ui/gateway/go.sum
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: CGO_ENABLED=0 go build ./cmd/bff
+
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: |
+          helm repo add vm https://victoriametrics.github.io/helm-charts/
+          helm repo add perses https://perses.github.io/helm-charts/
+          helm dependency build helm/perses-observability
+      - run: helm lint helm/perses-observability
+      - run: |
+          if helm template test-release helm/perses-observability >/dev/null 2>&1; then
+            echo "Expected helm template without security overrides to fail fail-closed guard" >&2
+            exit 1
+          fi
+      - run: helm template test-release helm/perses-observability --set security.allowInsecureDefaults=true >/dev/null

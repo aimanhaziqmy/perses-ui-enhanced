@@ -29,13 +29,13 @@ if [ -z "$ADMIN_PASSWORD" ]; then
   fi
 fi
 
-# 3. Start Perses + perses-ui-enhanced
+# 3. Start Perses + observability-ui
 docker compose up -d --build
 
 # 4. Wait for Perses API to become reachable on obs-net
 echo "Waiting for Perses to be ready..."
 for i in $(seq 1 30); do
-  if docker exec perses-ui-enhanced wget -qO- http://perses:8080/api/v1/health >/dev/null 2>&1; then
+  if docker exec observability-ui wget -qO- http://perses:8080/api/v1/health >/dev/null 2>&1; then
     break
   fi
   if [ "$i" -eq 30 ]; then
@@ -47,7 +47,7 @@ done
 
 # 5. Create initial admin user (ignore if already created)
 PAYLOAD=$(printf '{"kind":"User","metadata":{"name":"%s"},"spec":{"nativeProvider":{"password":"%s"}}}' "$ADMIN_USER" "$ADMIN_PASSWORD")
-if docker exec perses-ui-enhanced wget -qO- --header="Content-Type: application/json" --post-data="$PAYLOAD" http://perses:8080/api/v1/users >/dev/null 2>&1; then
+if docker exec observability-ui wget -qO- --header="Content-Type: application/json" --post-data="$PAYLOAD" http://perses:8080/api/v1/users >/dev/null 2>&1; then
   echo "Created Perses user '$ADMIN_USER'."
 else
   echo "User '$ADMIN_USER' already exists or could not be created via /api/v1/users; continuing..."

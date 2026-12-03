@@ -73,10 +73,9 @@ export interface AppRoutesProps {
   workspaceContext: { project: string; namespace: string };
   logsInitialQuery: string;
   isNamespaceScoped: boolean;
+  workspaceIsolationEnabled: boolean;
   isSiteAdmin: boolean;
-  currentUsername: string;
   availableNamespaces: string[];
-  guestDashboardsEnabled: boolean;
   loadingPermissions: boolean;
   capabilities: UiCapabilities;
   branding: SiteBrandingConfig;
@@ -96,10 +95,9 @@ export function AppRoutes({
   workspaceContext,
   logsInitialQuery,
   isNamespaceScoped,
+  workspaceIsolationEnabled,
   isSiteAdmin,
-  currentUsername,
   availableNamespaces,
-  guestDashboardsEnabled,
   loadingPermissions,
   capabilities,
   branding,
@@ -128,9 +126,8 @@ export function AppRoutes({
               canManageDashboards={capabilities.canManageDashboards}
               canManageFolders={capabilities.canManageFolders}
               isSiteAdmin={isSiteAdmin}
-              currentUsername={currentUsername}
+              workspaceIsolationEnabled={workspaceIsolationEnabled}
               availableNamespaces={availableNamespaces}
-              guestDashboardsEnabled={guestDashboardsEnabled}
             />
           </RouteView>
         }

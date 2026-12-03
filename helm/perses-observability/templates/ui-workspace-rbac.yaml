@@ -1,5 +1,7 @@
 {{- $ws := .Values.observabilityUi.workspaceIsolation | default dict -}}
-{{- if and .Values.observabilityUi.enabled $ws.enabled }}
+{{- $shares := .Values.observabilityUi.publicShares | default dict -}}
+{{- $shareSecretName := default "perses-ui-public-shares" $shares.secretName -}}
+{{- if .Values.observabilityUi.enabled }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -7,6 +9,39 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "perses-observability.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-perses-ui-shares-writer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "perses-observability.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ $shareSecretName | quote }}]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-perses-ui-shares-writer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "perses-observability.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-perses-ui-shares-writer
+subjects:
+  - kind: ServiceAccount
+    name: perses-ui-workspace-reader
+    namespace: {{ .Release.Namespace }}
+{{- if $ws.enabled }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -38,4 +73,5 @@ subjects:
   - kind: ServiceAccount
     name: perses-ui-workspace-reader
     namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- end }}

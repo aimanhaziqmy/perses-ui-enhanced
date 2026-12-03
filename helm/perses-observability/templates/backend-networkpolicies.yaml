@@ -22,7 +22,7 @@ spec:
         {{- if .Values.observabilityUi.enabled }}
         - podSelector:
             matchLabels:
-              app: perses-ui-enhanced
+              app: observability-ui
               app.kubernetes.io/instance: {{ .Release.Name }}
         {{- end }}
         {{- if .Values.subcharts.victoriaMetricsEnabled }}
@@ -278,7 +278,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app: perses-ui-enhanced
+      app: observability-ui
       app.kubernetes.io/instance: {{ .Release.Name }}
   policyTypes:
     - Ingress

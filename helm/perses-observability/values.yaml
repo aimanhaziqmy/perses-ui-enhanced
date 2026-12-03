@@ -1,5 +1,5 @@
 # Default values for perses-observability (Unified Observability Umbrella Chart).
-# Combines VictoriaLogs, VictoriaMetrics, Perses Go Backend, and perses-ui-enhanced.
+# Combines VictoriaLogs, VictoriaMetrics, Perses Go Backend, and observability-ui.
 
 nameOverride: ""
 fullnameOverride: ""
@@ -274,6 +274,10 @@ persesAuth:
   # Use a non-colliding bootstrap username (e.g. local-admin) so OIDC users named "admin" do not collide
   nativeAdminUsername: "local-admin"
   nativeAdminPassword: "changeme"
+  # Read-only Perses service user used by the Go BFF for pre-login branding, role resolution, and scoped shares
+  bffReaderUsername: "perses-bff-reader"
+  bffReaderPassword: "changeme-bff-reader"
+  bffExistingSecret: ""
   # Additional usernames (e.g. OIDC admins like ["admin"]) bound to the admin GlobalRole on every sync
   extraAdminUsers: []
 
@@ -396,13 +400,13 @@ perses:
       interval: 10m
 
 # ------------------------------------------------------------------------------
-# 9. Enhanced React + TypeScript Observability UI Shell (perses-ui-enhanced)
+# 9. Enhanced React + TypeScript Observability UI Shell (observability-ui)
 # ------------------------------------------------------------------------------
 observabilityUi:
   enabled: true
   replicaCount: 1
   image:
-    repository: ghcr.io/aimanhaziqmy/perses-ui-enhanced
+    repository: ghcr.io/observability/observability-ui
     tag: "v1.0.0"
     pullPolicy: IfNotPresent
   service:
@@ -428,10 +432,20 @@ observabilityUi:
       name: main-gateway
       namespace: gateway-system
       sectionName: https
+    timeouts:
+      backendRequest: "0s"
+  # Optional Keycloak / OIDC RP-initiated logout settings wired into Go BFF POST /api/auth/logout
+  oidc:
+    endSessionUrl: ""
+    clientId: ""
+    postLogoutRedirectUri: ""
+  # Kubernetes Secret storing SHA-256 hashed public dashboard shares (managed by Go BFF)
+  publicShares:
+    secretName: "perses-ui-public-shares"
   # Optional dedicated-port HTTPS ListenerSet (useful for IP-based access without DNS/nip.io)
   listenerSet:
     enabled: false
-    name: perses-ui
+    name: observability-ui
     sectionName: https-ui
     port: 50811
     gatewayName: external

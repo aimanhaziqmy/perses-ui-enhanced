@@ -205,12 +205,11 @@ async function installApiMocks(
     const url = new URL(route.request().url());
     const pathname = url.pathname;
 
-    // Only intercept API, proxy, plugin, and workspace-map calls
+    // Only intercept API, proxy, and plugin calls
     if (
       !pathname.startsWith('/api/') &&
       !pathname.startsWith('/proxy/') &&
-      !pathname.startsWith('/plugins') &&
-      pathname !== '/workspace-map.json'
+      !pathname.startsWith('/plugins')
     ) {
       return route.continue();
     }
@@ -222,33 +221,43 @@ async function installApiMocks(
         body: JSON.stringify(data),
       });
 
-    if (pathname === '/workspace-map.json') {
-      if (workspaceScoped) {
-        return json({
-          enabled: true,
-          data: {
-            items: [
-              {
-                metadata: { name: 'payments-ws' },
-                spec: {
-                  namespace: 'payments-prod',
-                  members: [{ name: username, role: 'editor' }],
-                },
-                status: { namespaceRef: { name: 'payments-prod' } },
-              },
-              {
-                metadata: { name: 'orders-ws' },
-                spec: {
-                  namespace: 'orders-prod',
-                  members: [{ name: username, role: 'viewer' }],
-                },
-                status: { namespaceRef: { name: 'orders-prod' } },
-              },
-            ],
-          },
-        });
-      }
-      return json({ enabled: false, data: { items: [] } });
+    if (pathname === '/api/public/branding') {
+      return json({
+        appName: 'Perses',
+        appSubtitle: 'Observability · Metrics, Traces & Logs',
+        orgName: 'Observability',
+        logoUrl: '',
+        logoText: 'P',
+      });
+    }
+
+    if (pathname === '/api/me') {
+      const isAdmin = !workspaceScoped && username === 'admin';
+      return json({
+        authenticated: true,
+        authEnabled: true,
+        username,
+        sub: username,
+        isSiteAdmin: isAdmin,
+        roles: isAdmin ? ['admin'] : ['editor'],
+        allowedViews: isAdmin
+          ? ['dashboards', 'metrics', 'logs', 'traces', 'alerts', 'events', 'hosts', 'datasources', 'users', 'roles', 'settings', 'about']
+          : ['dashboards', 'metrics', 'logs', 'traces', 'alerts', 'events', 'about'],
+        workspaceIsolationEnabled: workspaceScoped,
+        workspaces: workspaceScoped
+          ? [
+              { workspaceName: 'payments-ws', namespace: 'payments-prod', role: 'editor' },
+              { workspaceName: 'orders-ws', namespace: 'orders-prod', role: 'viewer' },
+            ]
+          : [],
+        allowedNamespaces: workspaceScoped ? ['payments-prod', 'orders-prod'] : [],
+        availableNamespaces: isAdmin ? ['payments-prod', 'orders-prod'] : [],
+        oidcEndSessionEnabled: false,
+      });
+    }
+
+    if (pathname === '/api/shares') {
+      return json({ shares: [] });
     }
 
     if (pathname === '/api/config') {
@@ -265,14 +274,11 @@ async function installApiMocks(
       });
     }
 
-    if (pathname === '/api/auth/me') {
-      return json({ username });
-    }
     if (pathname === '/api/auth/refresh') {
       return json({ ok: true });
     }
     if (pathname === '/api/auth/logout') {
-      return json({ ok: true });
+      return json({ loggedOut: true });
     }
 
     if (pathname === '/api/v1/health') {

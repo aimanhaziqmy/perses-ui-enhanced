@@ -1,56 +1,83 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useState } from 'react';
 
-import { getCurrentPersesUsername, logoutPerses } from '@/lib/api/auth';
-import { fetchClusterSiteBranding, type SiteBrandingConfig } from '@/lib/api/branding';
-import { ForbiddenError, UnauthorizedError } from '@/lib/api/http';
-import { fetchProjects } from '@/lib/api/projects';
+import {
+  type SessionMeResponse,
+  fetchSessionMe,
+  getCurrentPersesUsername,
+  logoutPerses,
+} from '@/lib/api/auth';
+import { type SiteBrandingConfig, fetchPublicSiteBranding } from '@/lib/api/branding';
+import { subscribeSessionExpired } from '@/lib/api/http';
 
 export type SessionState = 'checking' | 'authenticated' | 'unauthenticated';
 
 export function useSession(onBrandingLoaded: (branding: SiteBrandingConfig) => void) {
   const queryClient = useQueryClient();
   const [sessionState, setSessionState] = useState<SessionState>('checking');
+  const [sessionMe, setSessionMe] = useState<SessionMeResponse | null>(null);
   const [authError, setAuthError] = useState<string | undefined>(undefined);
   const [currentUsername, setCurrentUsername] = useState<string>(() => getCurrentPersesUsername());
+
+  const loadBranding = useCallback(() => {
+    void fetchPublicSiteBranding().then((remote) => {
+      onBrandingLoaded(remote);
+    });
+  }, [onBrandingLoaded]);
 
   const verifySession = useCallback(async () => {
     setSessionState('checking');
     setAuthError(undefined);
+    loadBranding();
     try {
-      await fetchProjects();
-      setCurrentUsername(getCurrentPersesUsername());
-      setSessionState('authenticated');
-      void fetchClusterSiteBranding().then((remote) => {
-        onBrandingLoaded(remote);
-      });
-    } catch (err) {
-      if (err instanceof ForbiddenError) {
-        setCurrentUsername(getCurrentPersesUsername());
+      const me = await fetchSessionMe();
+      if (me.authenticated) {
+        setSessionMe(me);
+        setCurrentUsername(me.username?.trim() || (me.authEnabled ? getCurrentPersesUsername() : 'anonymous'));
         setSessionState('authenticated');
-        void fetchClusterSiteBranding().then((remote) => {
-          onBrandingLoaded(remote);
-        });
         return;
       }
-      if (err instanceof UnauthorizedError) {
-        setSessionState('unauthenticated');
-        return;
-      }
+      setSessionMe(me);
+      setCurrentUsername('guest');
+      setSessionState('unauthenticated');
+    } catch (err) {
+      setSessionMe(null);
+      setCurrentUsername('guest');
       setAuthError(err instanceof Error ? err.message : String(err));
       setSessionState('unauthenticated');
     }
-  }, [onBrandingLoaded]);
+  }, [loadBranding]);
 
   useEffect(() => {
     void verifySession();
   }, [verifySession]);
 
+  useEffect(() => {
+    return subscribeSessionExpired(() => {
+      queryClient.clear();
+      setSessionMe(null);
+      setCurrentUsername('guest');
+      setAuthError('Your session has expired. Please sign in again.');
+      setSessionState('unauthenticated');
+    });
+  }, [queryClient]);
+
   const handleLogout = useCallback(async () => {
-    await logoutPerses();
-    queryClient.clear();
-    setCurrentUsername('guest');
-    setSessionState('unauthenticated');
+    try {
+      const res = await logoutPerses();
+      queryClient.clear();
+      setSessionMe(null);
+      setCurrentUsername('guest');
+      setSessionState('unauthenticated');
+      if (res.endSessionUrl) {
+        window.location.assign(res.endSessionUrl);
+      }
+    } catch {
+      queryClient.clear();
+      setSessionMe(null);
+      setCurrentUsername('guest');
+      setSessionState('unauthenticated');
+    }
   }, [queryClient]);
 
   const handleAuthenticated = useCallback(() => {
@@ -60,6 +87,7 @@ export function useSession(onBrandingLoaded: (branding: SiteBrandingConfig) => v
 
   return {
     sessionState,
+    sessionMe,
     authError,
     currentUsername,
     verifySession,

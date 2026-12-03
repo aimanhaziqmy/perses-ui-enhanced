@@ -1,7 +1,7 @@
 import type { GlobalVariableResource } from '@perses-dev/client';
 import { FetchError, UserFriendlyError, buildProxyUrl } from '@perses-dev/client';
 
-import { rewriteProxyRequestForNamespaces } from '@/lib/api/workspace';
+import { getRequestedWorkspaceHeaderValue } from '@/lib/api/workspace';
 
 export class UnauthorizedError extends UserFriendlyError {
   constructor(message = 'Authentication required') {
@@ -23,6 +23,20 @@ const nativeFetch = globalThis.fetch.bind(globalThis);
 let refreshInFlight: Promise<boolean> | null = null;
 let proxyInterceptorInstalled = false;
 let activePublicShareToken: string | null = null;
+const sessionExpiredListeners = new Set<() => void>();
+
+export function subscribeSessionExpired(listener: () => void): () => void {
+  sessionExpiredListeners.add(listener);
+  return () => {
+    sessionExpiredListeners.delete(listener);
+  };
+}
+
+function notifySessionExpired(): void {
+  for (const listener of sessionExpiredListeners) {
+    listener();
+  }
+}
 
 export function setActivePublicShareToken(token: string | null): void {
   const trimmed = token?.trim() ?? '';
@@ -56,28 +70,29 @@ export async function refreshAuthSession(): Promise<boolean> {
 }
 
 export async function persesFetchFn(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const { input: scopedInput, init: scopedInit } = rewriteProxyRequestForNamespaces(input, init);
   const urlStr =
-    typeof scopedInput === 'string'
-      ? scopedInput
-      : scopedInput instanceof URL
-        ? scopedInput.toString()
-        : scopedInput.url;
+    typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : input.url;
 
-  let finalInput = scopedInput;
-  let finalInit = scopedInit;
-  if (
-    activePublicShareToken &&
-    (urlStr.startsWith('/api/v1/') ||
-      urlStr.startsWith('/proxy/') ||
-      urlStr.includes('/api/v1/') ||
-      urlStr.includes('/proxy/'))
-  ) {
+  const isProxyRequest = urlStr.startsWith('/proxy/') || urlStr.includes('/proxy/');
+  const isApiRequest = urlStr.startsWith('/api/v1/') || urlStr.includes('/api/v1/');
+  const requestedNsHeader = !activePublicShareToken && isProxyRequest ? getRequestedWorkspaceHeaderValue() : null;
+  const attachShareToken = Boolean(activePublicShareToken && (isApiRequest || isProxyRequest));
+
+  let finalInput = input;
+  let finalInit = init;
+  if (attachShareToken || requestedNsHeader) {
     const mergedHeaders = new Headers(
       finalInit?.headers ?? (finalInput instanceof Request ? finalInput.headers : undefined),
     );
-    if (!mergedHeaders.has('X-Perses-Share-Token')) {
+    if (attachShareToken && activePublicShareToken && !mergedHeaders.has('X-Perses-Share-Token')) {
       mergedHeaders.set('X-Perses-Share-Token', activePublicShareToken);
+    }
+    if (requestedNsHeader && !mergedHeaders.has('X-Perses-Workspace-Namespace')) {
+      mergedHeaders.set('X-Perses-Workspace-Namespace', requestedNsHeader);
     }
     if (finalInput instanceof Request) {
       finalInput = new Request(finalInput, { headers: mergedHeaders });
@@ -88,11 +103,19 @@ export async function persesFetchFn(input: RequestInfo | URL, init?: RequestInit
 
   const retryRequest = finalInput instanceof Request ? finalInput.clone() : null;
   const res = await nativeFetch(finalInput, finalInit);
-  if (res.status === 401 && !activePublicShareToken && !urlStr.includes('/api/auth/')) {
+  const isPublicOrAuthEndpoint =
+    urlStr.includes('/api/auth/') ||
+    urlStr.includes('/api/public/') ||
+    urlStr === '/api/me' ||
+    urlStr.startsWith('/api/me?') ||
+    urlStr.endsWith('/api/me') ||
+    urlStr.includes('/api/me?');
+  if (res.status === 401 && !activePublicShareToken && !isPublicOrAuthEndpoint) {
     const refreshed = await refreshAuthSession();
     if (refreshed) {
       return nativeFetch(retryRequest ?? finalInput, finalInit);
     }
+    notifySessionExpired();
   }
   return res;
 }

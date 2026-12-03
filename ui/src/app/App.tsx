@@ -8,7 +8,7 @@ import { ViewForbiddenState, ViewLoadingState } from '@/components/ui/ViewStates
 import { LoginView } from '@/features/auth/LoginView';
 import { useSession } from '@/features/auth/hooks/useSession';
 import { useWorkspaceScope } from '@/features/workspace/hooks/useWorkspaceScope';
-import { fetchPersesConfig, fetchPersesHealth, getCurrentPersesUserClaims } from '@/lib/api/auth';
+import { fetchPersesConfig, fetchPersesHealth } from '@/lib/api/auth';
 import {
   type SiteBrandingConfig,
   applySiteBrandingToDocument,
@@ -18,16 +18,14 @@ import {
 import { setActivePublicShareToken } from '@/lib/api/http';
 import { isPublicShareFeatureEnabled } from '@/lib/api/publicShares';
 import { queryKeys } from '@/lib/api/queryKeys';
-import { fetchPersesGlobalRoleBindings, fetchUserPermissions, getUiCapabilities } from '@/lib/api/rbac';
+import { fetchUserPermissions, getUiCapabilities } from '@/lib/api/rbac';
 import {
   type AppViewKey,
   type RoleViewPermissionsConfig,
   ALL_APP_VIEW_KEYS,
   DEFAULT_ROLE_VIEW_PERMISSIONS,
   fetchRoleViewPermissions,
-  getAllowedViewsForUser,
   getDefaultRouteForAllowedViews,
-  resolveUserRolesFromBindings,
   saveRoleViewPermissions,
 } from '@/lib/api/viewPermissions';
 import type { ThemeMode } from '@/theme/persesTheme';
@@ -62,7 +60,8 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [branding, setBranding] = useState<SiteBrandingConfig>(() => getLocalSiteBranding());
 
-  const { sessionState, authError, currentUsername, handleLogout, handleAuthenticated } = useSession(setBranding);
+  const { sessionState, sessionMe, authError, currentUsername, verifySession, handleLogout, handleAuthenticated } =
+    useSession(setBranding);
 
   useEffect(() => {
     applySiteBrandingToDocument(branding);
@@ -113,49 +112,37 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
     refetchInterval: 30000,
   });
 
+  const authEnabled = sessionMe ? sessionMe.authEnabled : Boolean(config?.security?.enable_auth ?? true);
   const { data: userPermissions, isLoading: loadingPermissions } = useQuery({
     queryKey: queryKeys.userPermissions(currentUsername),
     queryFn: () => fetchUserPermissions(currentUsername),
-    enabled: sessionState === 'authenticated' && Boolean(currentUsername) && currentUsername !== 'guest',
+    enabled: sessionState === 'authenticated' && authEnabled && Boolean(currentUsername) && currentUsername !== 'guest',
     retry: false,
   });
 
-  const authEnabled = Boolean(config?.security?.enable_auth ?? true) && currentUsername !== 'guest';
   const capabilities = useMemo(
     () => getUiCapabilities(userPermissions, authEnabled),
     [userPermissions, authEnabled],
   );
-  const isSiteAdmin = capabilities.isSiteAdmin;
+  const isSiteAdmin = sessionMe ? sessionMe.isSiteAdmin || !sessionMe.authEnabled : capabilities.isSiteAdmin;
 
-  const { data: roleViewPermissions = DEFAULT_ROLE_VIEW_PERMISSIONS, isLoading: loadingRoleViewPermissions } = useQuery({
+  const { data: roleViewPermissions = DEFAULT_ROLE_VIEW_PERMISSIONS } = useQuery({
     queryKey: queryKeys.roleViewPermissions,
     queryFn: fetchRoleViewPermissions,
-    enabled: sessionState === 'authenticated',
+    enabled: sessionState === 'authenticated' && isSiteAdmin,
     retry: false,
   });
 
-  const { data: globalRoleBindings, isLoading: loadingGlobalRoleBindings } = useQuery({
-    queryKey: queryKeys.globalRoleBindings,
-    queryFn: fetchPersesGlobalRoleBindings,
-    enabled: sessionState === 'authenticated' && authEnabled,
-    retry: false,
-  });
-
-  const userClaims = useMemo(() => {
-    if (sessionState !== 'authenticated') {
-      return { username: currentUsername, sub: '' };
-    }
-    return getCurrentPersesUserClaims();
-  }, [currentUsername, sessionState]);
-
-  const userRoles = useMemo(
-    () => resolveUserRolesFromBindings(currentUsername, userClaims.sub, globalRoleBindings, isSiteAdmin),
-    [currentUsername, userClaims.sub, globalRoleBindings, isSiteAdmin],
-  );
   const allowedViews = useMemo<Set<AppViewKey>>(() => {
     if (!authEnabled) return new Set<AppViewKey>(ALL_APP_VIEW_KEYS);
-    return getAllowedViewsForUser(roleViewPermissions, userRoles, isSiteAdmin);
-  }, [authEnabled, roleViewPermissions, userRoles, isSiteAdmin]);
+    if (sessionMe?.allowedViews) {
+      return new Set<AppViewKey>(
+        sessionMe.allowedViews.filter((v): v is AppViewKey => ALL_APP_VIEW_KEYS.includes(v as AppViewKey)),
+      );
+    }
+    if (isSiteAdmin) return new Set<AppViewKey>(ALL_APP_VIEW_KEYS);
+    return new Set<AppViewKey>();
+  }, [authEnabled, sessionMe?.allowedViews, isSiteAdmin]);
   const defaultAllowedPath = useMemo(() => getDefaultRouteForAllowedViews(allowedViews), [allowedViews]);
 
   const {
@@ -168,11 +155,11 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
     workspaceScopeKey,
     workspaceContext,
   } = useWorkspaceScope({
-    sessionAuthenticated: sessionState === 'authenticated',
+    workspaceIsolationEnabled: Boolean(sessionMe?.workspaceIsolationEnabled),
+    workspaces: sessionMe?.workspaces,
+    availableNamespaces: sessionMe?.availableNamespaces,
     authEnabled,
     isSiteAdmin,
-    currentUsername,
-    userSub: userClaims.sub,
     searchParams,
   });
 
@@ -185,8 +172,9 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
     async (next: RoleViewPermissionsConfig) => {
       const saved = await saveRoleViewPermissions(next);
       queryClient.setQueryData(queryKeys.roleViewPermissions, saved);
+      void verifySession();
     },
-    [queryClient],
+    [queryClient, verifySession],
   );
 
   const handleNavigate = useCallback(
@@ -295,7 +283,7 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
           )}
           {isEmbedRoute ? (
             <EmbedDashboardRoute isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
-          ) : authEnabled && (loadingPermissions || loadingRoleViewPermissions || loadingGlobalRoleBindings) && !allowedViews.has(activeViewKey) ? (
+          ) : authEnabled && loadingPermissions && !allowedViews.has(activeViewKey) ? (
             <ViewLoadingState message="Checking view permissions..." />
           ) : authEnabled && allowedViews.size === 0 ? (
             <ViewForbiddenState
@@ -313,10 +301,9 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
               workspaceContext={workspaceContext}
               logsInitialQuery={logsInitialQuery}
               isNamespaceScoped={isNamespaceScoped}
+              workspaceIsolationEnabled={Boolean(sessionMe?.workspaceIsolationEnabled)}
               isSiteAdmin={isSiteAdmin}
-              currentUsername={currentUsername}
               availableNamespaces={allWorkspaceNamespaces}
-              guestDashboardsEnabled={Boolean(roleViewPermissions.roles.guest?.includes('dashboards'))}
               loadingPermissions={loadingPermissions}
               capabilities={capabilities}
               branding={branding}

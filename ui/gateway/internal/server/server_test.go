@@ -1,0 +1,679 @@
+package server
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"observability/bff/internal/audit"
+	"observability/bff/internal/config"
+	"observability/bff/internal/perses"
+	"observability/bff/internal/proxy"
+	"observability/bff/internal/shares"
+	"observability/bff/internal/workspace"
+)
+
+func makeJWT(claims map[string]any) string {
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	rawClaims, _ := json.Marshal(claims)
+	payload := base64.RawURLEncoding.EncodeToString(rawClaims)
+	return header + "." + payload + ".sig"
+}
+
+type mockPersesFixture struct {
+	server        *httptest.Server
+	saLoginCalls  atomic.Int32
+	logoutCalls   atomic.Int32
+	permCalls     atomic.Int32
+	lastProxyPath atomic.Value
+	lastProxyQ    atomic.Value
+	authEnabled   atomic.Bool
+}
+
+func newMockPersesUpstream(t *testing.T) *mockPersesFixture {
+	t.Helper()
+	f := &mockPersesFixture{}
+	f.authEnabled.Store(true)
+
+	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/config":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"security": map[string]any{
+					"enable_auth": f.authEnabled.Load(),
+					"readonly":    false,
+				},
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/api/auth/providers/native/login":
+			f.saLoginCalls.Add(1)
+			var body struct {
+				Login    string `json:"login"`
+				Password string `json:"password"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Login != "perses-bff-reader" || body.Password != "bff-secret" {
+				http.Error(w, "invalid sa creds", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"access_token":  "sa-bearer-token",
+				"refresh_token": "sa-refresh-token",
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/globalvariables/site_branding_config":
+			if r.Header.Get("Authorization") != "Bearer sa-bearer-token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"kind": "GlobalVariable",
+				"spec": map[string]any{
+					"kind": "TextVariable",
+					"spec": map[string]any{
+						"value": `{"appName":"ClusterPulse","appSubtitle":"Unified Telemetry","orgName":"Platform","logoText":"CP"}`,
+					},
+				},
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/globalvariables/role_view_permissions_config":
+			if r.Header.Get("Authorization") != "Bearer sa-bearer-token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"kind": "GlobalVariable",
+				"spec": map[string]any{
+					"kind": "TextVariable",
+					"spec": map[string]any{
+						"value": `{"roles":{"admin":["dashboards","metrics","logs","traces","alerts","events","hosts","datasources","users","roles","settings","about"],"editor":["dashboards","metrics","logs","traces","about"],"viewer":["dashboards","logs"]}}`,
+					},
+				},
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/globalrolebindings":
+			if r.Header.Get("Authorization") != "Bearer sa-bearer-token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"metadata": map[string]any{"name": "admin-binding"},
+					"spec": map[string]any{
+						"role":     "admin",
+						"subjects": []map[string]string{{"kind": "User", "name": "admin"}},
+					},
+				},
+				{
+					"metadata": map[string]any{"name": "alice-binding"},
+					"spec": map[string]any{
+						"role":     "editor",
+						"subjects": []map[string]string{{"kind": "User", "name": "alice"}},
+					},
+				},
+			})
+
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/users/") && strings.HasSuffix(r.URL.Path, "/permissions"):
+			f.permCalls.Add(1)
+			actor := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/permissions")
+			authHdr := r.Header.Get("Authorization")
+			cookieHdr := r.Header.Get("Cookie")
+			if authHdr == "" && cookieHdr == "" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if strings.Contains(authHdr, "invalid") || strings.Contains(cookieHdr, "invalid") {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if actor == "admin" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"*": []map[string]any{{"actions": []string{"*"}, "scopes": []string{"*"}}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"payments": []map[string]any{{"actions": []string{"read"}, "scopes": []string{"Dashboard"}}},
+			})
+
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/users/"):
+			actor := strings.TrimPrefix(r.URL.Path, "/api/v1/users/")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"metadata": map[string]any{"name": actor},
+				"spec": map[string]any{
+					"firstName": "Alice",
+					"lastName":  "Ops",
+				},
+			})
+
+		case r.URL.Path == "/api/auth/logout":
+			f.logoutCalls.Add(1)
+			http.SetCookie(w, &http.Cookie{Name: "jwtPayload", Value: "", Path: "/", MaxAge: -1})
+			w.WriteHeader(http.StatusOK)
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/obs/dashboards/overview":
+			if r.Header.Get("Authorization") != "Bearer sa-bearer-token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"kind": "Dashboard",
+				"metadata": map[string]any{
+					"name":    "overview",
+					"project": "obs",
+				},
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/users":
+			_ = json.NewEncoder(w).Encode([]map[string]any{})
+
+		case strings.HasPrefix(r.URL.Path, "/proxy/"):
+			f.lastProxyPath.Store(r.URL.Path)
+			f.lastProxyQ.Store(r.URL.RawQuery)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"query":  r.URL.Query().Get("query"),
+			})
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func setupTestServer(t *testing.T, isolation bool, watcherReady bool) (*Server, *mockPersesFixture, *bytes.Buffer, string) {
+	t.Helper()
+	mock := newMockPersesUpstream(t)
+	upURL, _ := url.Parse(mock.server.URL)
+
+	staticDir := t.TempDir()
+	assetsDir := filepath.Join(staticDir, "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatalf("mkdir assets: %v", err)
+	}
+	indexHTML := "<!doctype html><html><body>Perses BFF SPA " + strings.Repeat("x", 1200) + "</body></html>"
+	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte(indexHTML), 0o644); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	assetJS := "console.log('bundle'); // " + strings.Repeat("y", 1200)
+	if err := os.WriteFile(filepath.Join(assetsDir, "app.js"), []byte(assetJS), 0o644); err != nil {
+		t.Fatalf("write app.js: %v", err)
+	}
+
+	var watcher *workspace.Watcher
+	if watcherReady {
+		watcher = workspace.NewStaticWatcher(isolation, []workspace.WorkspaceItem{
+			{
+				Metadata: workspace.ItemMetadata{Name: "payments-ws"},
+				Spec: workspace.ItemSpec{
+					Namespace: "payments-prod",
+					Members:   []workspace.Member{{Name: "alice", Role: "editor"}},
+				},
+			},
+			{
+				Metadata: workspace.ItemMetadata{Name: "orders-ws"},
+				Spec: workspace.ItemSpec{
+					Namespace: "orders-prod",
+					Members:   []workspace.Member{{Name: "bob", Role: "viewer"}},
+				},
+			},
+		})
+	} else {
+		var err error
+		watcher, err = workspace.NewWatcher(workspace.Options{Enabled: isolation})
+		if err != nil {
+			t.Fatalf("NewWatcher: %v", err)
+		}
+	}
+
+	persesClient := perses.NewClient(perses.Options{
+		UpstreamURL:     upURL,
+		ServiceUsername: "perses-bff-reader",
+		ServicePassword: "bff-secret",
+	})
+	proxyHandler := proxy.NewHandler(proxy.Options{
+		UpstreamURL:  upURL,
+		PersesClient: persesClient,
+	})
+	shareStore := shares.NewStore(shares.NewMemoryBackend(nil), isolation)
+
+	var auditBuf bytes.Buffer
+	trusted := audit.NewTrustedProxyChecker([]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")})
+	auditLogger := audit.NewLogger(&auditBuf, trusted)
+
+	cfg := &config.Config{
+		ListenAddr:                ":8080",
+		StaticDir:                 staticDir,
+		PersesUpstream:            upURL,
+		WorkspaceIsolationEnabled: isolation,
+		OIDCEndSessionURL:         "https://sso.example.com/realms/obs/protocol/openid-connect/logout",
+		OIDCClientID:              "perses",
+	}
+
+	srv := New(Dependencies{
+		Config:       cfg,
+		Watcher:      watcher,
+		PersesClient: persesClient,
+		ProxyHandler: proxyHandler,
+		ShareStore:   shareStore,
+		AuditLogger:  auditLogger,
+		TrustedProxy: trusted,
+	})
+	return srv, mock, &auditBuf, staticDir
+}
+
+func TestHealthzAndReadyz(t *testing.T) {
+	srvUnready, _, _, _ := setupTestServer(t, true, false)
+
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	rec := httptest.NewRecorder()
+	srvUnready.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "ok" {
+		t.Fatalf("/healthz got %d %q, want 200 ok", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	rec = httptest.NewRecorder()
+	srvUnready.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/readyz with unready watcher = %d, want 503", rec.Code)
+	}
+
+	srvReady, _, _, _ := setupTestServer(t, true, true)
+	req = httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	rec = httptest.NewRecorder()
+	srvReady.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/readyz with ready watcher = %d, want 200", rec.Code)
+	}
+
+	srvDisabled, _, _, _ := setupTestServer(t, false, false)
+	req = httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	rec = httptest.NewRecorder()
+	srvDisabled.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/readyz with isolation disabled = %d, want 200", rec.Code)
+	}
+}
+
+func TestHandleMeAndPublicBrandingAndAuditLog(t *testing.T) {
+	srv, _, auditBuf, _ := setupTestServer(t, true, true)
+
+	// 1. Unauthenticated /api/me -> 200 authenticated=false
+	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unauth /api/me = %d, want 200", rec.Code)
+	}
+	var unauth meResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &unauth); err != nil {
+		t.Fatalf("decode unauth /api/me: %v", err)
+	}
+	if unauth.Authenticated || !unauth.AuthEnabled || !unauth.OIDCEndSessionEnabled || !unauth.WorkspaceIsolationEnabled {
+		t.Fatalf("unexpected unauth /api/me: %+v", unauth)
+	}
+
+	// 2. Conflicting Cookie + Bearer -> 400
+	req = httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req.Header.Set("Authorization", "Bearer "+makeJWT(map[string]any{"usr": "alice"}))
+	req.AddCookie(&http.Cookie{Name: "jwtPayload", Value: makeJWT(map[string]any{"usr": "alice"})})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("conflicting creds /api/me = %d, want 400", rec.Code)
+	}
+
+	// 3. Verified admin -> isSiteAdmin=true + availableNamespaces
+	req = httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req.Header.Set("Authorization", "Bearer "+makeJWT(map[string]any{"usr": "admin", "sub": "admin-sub"}))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin /api/me = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var adminMe meResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &adminMe)
+	if !adminMe.Authenticated || !adminMe.IsSiteAdmin || !reflect.DeepEqual(adminMe.AvailableNamespaces, []string{"orders-prod", "payments-prod"}) {
+		t.Fatalf("unexpected admin /api/me: %+v", adminMe)
+	}
+
+	// 4. Verified non-admin -> scoped workspaces, allowedNamespaces, roles, allowedViews
+	req = httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req.AddCookie(&http.Cookie{Name: "jwtPayload", Value: makeJWT(map[string]any{"usr": "alice", "sub": "alice-sub"})})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice /api/me = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var aliceMe meResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &aliceMe)
+	if !aliceMe.Authenticated || aliceMe.IsSiteAdmin ||
+		!reflect.DeepEqual(aliceMe.AllowedNamespaces, []string{"payments-prod"}) ||
+		!reflect.DeepEqual(aliceMe.Roles, []string{"editor"}) ||
+		!reflect.DeepEqual(aliceMe.AllowedViews, []string{"dashboards", "metrics", "logs", "traces", "about"}) ||
+		len(aliceMe.AvailableNamespaces) != 0 {
+		t.Fatalf("unexpected alice /api/me: %+v", aliceMe)
+	}
+
+	// Verify audited VictoriaLogs read logs verified actor, float64 request_time, and status.
+	auditBuf.Reset()
+	req = httptest.NewRequest(http.MethodGet, "/proxy/globaldatasources/vl/select/logsql/query?query=*", nil)
+	req.AddCookie(&http.Cookie{Name: "jwtPayload", Value: makeJWT(map[string]any{"usr": "alice", "sub": "alice-sub"})})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice /proxy/vl = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+
+	var logEntry map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(auditBuf.Bytes()), &logEntry); err != nil {
+		t.Fatalf("decode audit log JSON: %v (%q)", err, auditBuf.String())
+	}
+	if logEntry["actor"] != "alice" || int(logEntry["status"].(float64)) != 200 {
+		t.Errorf("unexpected audit entry: %+v", logEntry)
+	}
+	if _, ok := logEntry["request_time"].(float64); !ok {
+		t.Errorf("expected float64 request_time in audit log, got %T", logEntry["request_time"])
+	}
+
+	// 5. Public branding works unauthenticated via SA
+	req = httptest.NewRequest(http.MethodGet, "/api/public/branding", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/public/branding = %d, want 200", rec.Code)
+	}
+	var brand perses.SiteBrandingConfig
+	_ = json.Unmarshal(rec.Body.Bytes(), &brand)
+	if brand.AppName != "ClusterPulse" || brand.LogoText != "CP" {
+		t.Fatalf("unexpected public branding: %+v", brand)
+	}
+
+	// 6. Unready watcher returns 503 for non-admin /api/me
+	srvUnready, _, _, _ := setupTestServer(t, true, false)
+	req = httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req.Header.Set("Authorization", "Bearer "+makeJWT(map[string]any{"usr": "alice"}))
+	rec = httptest.NewRecorder()
+	srvUnready.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("non-admin /api/me with unready watcher = %d, want 503", rec.Code)
+	}
+}
+
+func TestLogoutFlowAndOIDCEndSession(t *testing.T) {
+	srv, mock, _, _ := setupTestServer(t, true, true)
+
+	aliceJWT := makeJWT(map[string]any{"usr": "alice"})
+	// Warm identity cache
+	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req.Header.Set("Authorization", "Bearer "+aliceJWT)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("warm /api/me = %d", rec.Code)
+	}
+	permsBefore := mock.permCalls.Load()
+
+	// POST /api/auth/logout with X-Forwarded-Host / Proto
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	req.Host = "perses.example.com"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("Authorization", "Bearer "+aliceJWT)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/auth/logout = %d", rec.Code)
+	}
+	if mock.logoutCalls.Load() != 1 {
+		t.Errorf("expected 1 upstream /api/auth/logout call, got %d", mock.logoutCalls.Load())
+	}
+
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["loggedOut"] != true {
+		t.Errorf("loggedOut = %v, want true", out["loggedOut"])
+	}
+	endSession, _ := out["endSessionUrl"].(string)
+	if !strings.Contains(endSession, "client_id=perses") || !strings.Contains(endSession, "post_logout_redirect_uri=https%3A%2F%2Fperses.example.com") {
+		t.Errorf("unexpected endSessionUrl: %q", endSession)
+	}
+
+	expiredCookies := make(map[string]int)
+	for _, c := range rec.Result().Cookies() {
+		expiredCookies[c.Name] = c.MaxAge
+	}
+	for _, name := range []string{"jwtPayload", "jwtSignature", "jwtRefreshToken"} {
+		if age, ok := expiredCookies[name]; !ok || age >= 0 {
+			t.Errorf("expected cookie %s MaxAge < 0, got %v (present=%v)", name, age, ok)
+		}
+	}
+
+	// Identity cache was invalidated, so next /api/me hits upstream permissions again.
+	req = httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req.Header.Set("Authorization", "Bearer "+aliceJWT)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if mock.permCalls.Load() <= permsBefore {
+		t.Errorf("expected credential cache invalidation to trigger fresh /permissions call")
+	}
+}
+
+func TestPublicSharesLifecycleAndScopedExecution(t *testing.T) {
+	srv, mock, _, _ := setupTestServer(t, true, true)
+	adminAuth := "Bearer " + makeJWT(map[string]any{"usr": "admin"})
+	aliceAuth := "Bearer " + makeJWT(map[string]any{"usr": "alice"})
+
+	// Non-admin blocked from /api/shares
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		req := httptest.NewRequest(method, "/api/shares", strings.NewReader(`{"project":"obs","dashboard":"overview","allowedNamespaces":["payments-prod"]}`))
+		req.Header.Set("Authorization", aliceAuth)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("alice %s /api/shares = %d, want 403", method, rec.Code)
+		}
+	}
+
+	// Admin wildcard "*" rejected when isolation is enabled
+	req := httptest.NewRequest(http.MethodPost, "/api/shares", strings.NewReader(`{"project":"obs","dashboard":"overview","allowedNamespaces":["*"]}`))
+	req.Header.Set("Authorization", adminAuth)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("wildcard share POST = %d, want 400", rec.Code)
+	}
+
+	// Admin creates valid share
+	req = httptest.NewRequest(http.MethodPost, "/api/shares", strings.NewReader(`{"project":"obs","dashboard":"overview","panel":"cpuPanel","allowedNamespaces":["payments-prod"]}`))
+	req.Header.Set("Authorization", adminAuth)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("admin POST /api/shares = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var createResp struct {
+		Share shares.ShareView `json:"share"`
+		Token string           `json:"token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &createResp)
+	if createResp.Share.ID == "" || createResp.Token == "" || createResp.Share.Panel != "cpuPanel" {
+		t.Fatalf("unexpected create share response: %+v", createResp)
+	}
+
+	// List shares must never leak token or tokenHash
+	req = httptest.NewRequest(http.MethodGet, "/api/shares", nil)
+	req.Header.Set("Authorization", adminAuth)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), createResp.Token) {
+		t.Fatalf("GET /api/shares invalid or leaked token: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Resolve share unauthenticated
+	req = httptest.NewRequest(http.MethodGet, "/api/public/shares/resolve", nil)
+	req.Header.Set("X-Perses-Share-Token", createResp.Token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("resolve share = %d, want 200", rec.Code)
+	}
+
+	// Allowed dashboard read via share token
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/projects/obs/dashboards/overview", nil)
+	req.Header.Set("X-Perses-Share-Token", createResp.Token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("share dashboard GET = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Disallowed API path rejected 403
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)
+	req.Header.Set("X-Perses-Share-Token", createResp.Token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("share /api/v1/users = %d, want 403", rec.Code)
+	}
+
+	// Scoped /proxy/* execution injects namespace="payments-prod" via PromQL AST
+	req = httptest.NewRequest(http.MethodGet, "/proxy/globaldatasources/vm/api/v1/query?query=up", nil)
+	req.Header.Set("X-Perses-Share-Token", createResp.Token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("share /proxy query = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var proxyBody map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &proxyBody)
+	if q, _ := proxyBody["query"].(string); !strings.Contains(q, `namespace="payments-prod"`) {
+		t.Errorf("expected injected namespace filter in %q", q)
+	}
+	_ = mock
+
+	// Revoke share -> resolve fails with 401
+	req = httptest.NewRequest(http.MethodDelete, "/api/shares/"+createResp.Share.ID, nil)
+	req.Header.Set("Authorization", adminAuth)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /api/shares = %d, want 204", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/public/shares/resolve", nil)
+	req.Header.Set("X-Perses-Share-Token", createResp.Token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked resolve = %d, want 401", rec.Code)
+	}
+}
+
+func TestProxyHeaderNarrowingVsWidening(t *testing.T) {
+	srv, _, _, _ := setupTestServer(t, true, true)
+	aliceAuth := "Bearer " + makeJWT(map[string]any{"usr": "alice"})
+
+	// Requesting allowed namespace succeeds
+	req := httptest.NewRequest(http.MethodGet, "/proxy/globaldatasources/vm/api/v1/query?query=up", nil)
+	req.Header.Set("Authorization", aliceAuth)
+	req.Header.Set("X-Perses-Workspace-Namespace", "payments-prod")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("narrowed proxy = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Requesting disallowed namespace fails 403
+	req = httptest.NewRequest(http.MethodGet, "/proxy/globaldatasources/vm/api/v1/query?query=up", nil)
+	req.Header.Set("Authorization", aliceAuth)
+	req.Header.Set("X-Perses-Workspace-Namespace", "orders-prod")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("widened proxy = %d, want 403", rec.Code)
+	}
+}
+
+func TestStaticSPAServingSecurityHeadersAndGzip(t *testing.T) {
+	srv, _, _, _ := setupTestServer(t, false, true)
+
+	assertSecHeaders := func(h http.Header) {
+		t.Helper()
+		if h.Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("X-Content-Type-Options = %q", h.Get("X-Content-Type-Options"))
+		}
+		if h.Get("Referrer-Policy") != "strict-origin-when-cross-origin" {
+			t.Errorf("Referrer-Policy = %q", h.Get("Referrer-Policy"))
+		}
+		if h.Get("Permissions-Policy") != "camera=(), microphone=(), geolocation=()" {
+			t.Errorf("Permissions-Policy = %q", h.Get("Permissions-Policy"))
+		}
+		if h.Get("X-Frame-Options") != "SAMEORIGIN" {
+			t.Errorf("X-Frame-Options = %q", h.Get("X-Frame-Options"))
+		}
+	}
+
+	// 1. SPA fallback route with gzip
+	req := httptest.NewRequest(http.MethodGet, "/dashboards/foo", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("SPA route = %d, want 200", rec.Code)
+	}
+	assertSecHeaders(rec.Header())
+	if rec.Header().Get("Cache-Control") != "no-cache" {
+		t.Errorf("index Cache-Control = %q, want no-cache", rec.Header().Get("Cache-Control"))
+	}
+	if rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip Content-Encoding")
+	}
+	gzr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("gzip.NewReader: %v", err)
+	}
+	bodyBytes, _ := io.ReadAll(gzr)
+	_ = gzr.Close()
+	if !strings.Contains(string(bodyBytes), "Perses BFF SPA") {
+		t.Errorf("unexpected decompressed index.html: %q", string(bodyBytes))
+	}
+
+	// 2. Immutable asset
+	req = httptest.NewRequest(http.MethodGet, "/assets/app.js", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Errorf("/assets/app.js = %d Cache-Control=%q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+
+	// 3. Missing asset -> 404 (not SPA index fallback)
+	req = httptest.NewRequest(http.MethodGet, "/assets/missing.js", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("/assets/missing.js = %d, want 404", rec.Code)
+	}
+
+	// 4. Path traversal blocked / never escapes staticDir
+	req = httptest.NewRequest(http.MethodGet, "/../../etc/passwd", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if strings.Contains(rec.Body.String(), "root:") {
+		t.Fatal("path traversal leaked content")
+	}
+}

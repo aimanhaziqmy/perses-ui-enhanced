@@ -12,12 +12,12 @@ services:
     networks:
       - obs-net
 
-  perses-ui-enhanced:
+  observability-ui:
     build:
       context: ../../ui
       dockerfile: Dockerfile
-    image: perses-ui-enhanced:v1.1.49
-    container_name: perses-ui-enhanced
+    image: observability-ui:v1.1.49
+    container_name: observability-ui
     restart: unless-stopped
     depends_on:
       - perses

@@ -69,12 +69,11 @@ import { ForbiddenError } from '@/lib/api/http';
 import { createProject, deleteProject, fetchProjects } from '@/lib/api/projects';
 import {
   type PublicSharesConfig,
+  createPublicShare,
+  deletePublicShare,
   fetchPublicShares,
   findShareForTarget,
   isPublicShareFeatureEnabled,
-  revokePublicShare,
-  savePublicShares,
-  upsertPublicShare,
 } from '@/lib/api/publicShares';
 import { queryKeys } from '@/lib/api/queryKeys';
 import {
@@ -100,9 +99,8 @@ export function DashboardsView({
   canManageDashboards = () => true,
   canManageFolders = () => true,
   isSiteAdmin = false,
-  currentUsername = '',
+  workspaceIsolationEnabled = false,
   availableNamespaces = [],
-  guestDashboardsEnabled = false,
 }: {
   isEmbed?: boolean;
   isFullscreen?: boolean;
@@ -114,9 +112,8 @@ export function DashboardsView({
   canManageDashboards?: (project?: string) => boolean;
   canManageFolders?: (project?: string) => boolean;
   isSiteAdmin?: boolean;
-  currentUsername?: string;
+  workspaceIsolationEnabled?: boolean;
   availableNamespaces?: string[];
-  guestDashboardsEnabled?: boolean;
 }) {
   const muiTheme = useTheme();
   const queryClient = useQueryClient();
@@ -200,6 +197,7 @@ export function DashboardsView({
   const [shareSaving, setShareSaving] = useState<boolean>(false);
   const [shareError, setShareError] = useState<string | null>(null);
   const [shareCopied, setShareCopied] = useState<'url' | 'iframe' | null>(null);
+  const [createdShareToken, setCreatedShareToken] = useState<{ id: string; token: string } | null>(null);
 
   // Project create/delete dialogs
   const [createProjOpen, setCreateProjOpen] = useState(false);
@@ -400,9 +398,9 @@ export function DashboardsView({
 
   useEffect(() => {
     if (activePublicShare) {
-      setShareNamespaceScope(activePublicShare.allowedNamespaces[0] || '');
+      setShareNamespaceScope(activePublicShare.allowedNamespaces[0] || (workspaceIsolationEnabled ? '' : '*'));
     }
-  }, [activePublicShare]);
+  }, [activePublicShare, workspaceIsolationEnabled]);
 
   const openShareModal = (projectName: string, dash: DashboardResource) => {
     setShareTarget({ project: projectName, dashboard: dash });
@@ -411,33 +409,37 @@ export function DashboardsView({
     setSharePanelKey(firstPanel);
     setShareVisibility('private');
     setShareBare(false);
-    setShareNamespaceScope(availableNamespaces[0] || '');
+    setShareNamespaceScope(availableNamespaces[0] || (workspaceIsolationEnabled ? '' : '*'));
     setShareError(null);
     setShareCopied(null);
+    setCreatedShareToken(null);
   };
 
   const handlePublishPublicShare = async () => {
     if (!shareTarget || !isSiteAdmin) return;
     if (!publicShareEnabled) {
-      setShareError('Public unauthenticated dashboard shares are disabled until Phase 1 Go BFF.');
+      setShareError('Public unauthenticated dashboard shares are currently disabled.');
       return;
     }
-    if (!shareNamespaceScope) {
+    const trimmedScope = shareNamespaceScope.trim();
+    if (!trimmedScope || (workspaceIsolationEnabled && trimmedScope === '*')) {
       setShareError('Select an explicit namespace scope before publishing.');
       return;
     }
     setShareSaving(true);
     setShareError(null);
     try {
-      const { config: nextConfig } = upsertPublicShare(publicSharesConfig, {
+      if (activePublicShare) {
+        await deletePublicShare(activePublicShare.id);
+      }
+      const created = await createPublicShare({
         project: shareTarget.project,
         dashboard: shareTarget.dashboard.metadata.name,
         panel: shareScope === 'panel' ? sharePanelKey : undefined,
-        allowedNamespaces: [shareNamespaceScope],
-        createdBy: currentUsername || 'admin',
+        allowedNamespaces: [trimmedScope],
       });
-      const saved = await savePublicShares(nextConfig);
-      queryClient.setQueryData(queryKeys.publicShares, saved);
+      setCreatedShareToken({ id: created.share.id, token: created.token });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.publicShares });
     } catch (err) {
       setShareError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -450,9 +452,9 @@ export function DashboardsView({
     setShareSaving(true);
     setShareError(null);
     try {
-      const nextConfig = revokePublicShare(publicSharesConfig, activePublicShare.token);
-      const saved = await savePublicShares(nextConfig);
-      queryClient.setQueryData(queryKeys.publicShares, saved);
+      await deletePublicShare(activePublicShare.id);
+      setCreatedShareToken(null);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.publicShares });
     } catch (err) {
       setShareError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1739,7 +1741,10 @@ export function DashboardsView({
         onCloseDeleteFolder={() => setDeleteFolderTarget(null)}
         onDeleteFolder={handleDeleteFolder}
         shareTarget={shareTarget}
-        onCloseShare={() => setShareTarget(null)}
+        onCloseShare={() => {
+          setShareTarget(null);
+          setCreatedShareToken(null);
+        }}
         shareScope={shareScope}
         onChangeShareScope={setShareScope}
         sharePanelKey={sharePanelKey}
@@ -1751,11 +1756,14 @@ export function DashboardsView({
         shareCopied={shareCopied}
         onSetShareCopied={setShareCopied}
         isSiteAdmin={isSiteAdmin}
-        guestDashboardsEnabled={guestDashboardsEnabled}
+        workspaceIsolationEnabled={workspaceIsolationEnabled}
         availableNamespaces={availableNamespaces}
         shareNamespaceScope={shareNamespaceScope}
         onChangeShareNamespaceScope={setShareNamespaceScope}
         activePublicShare={activePublicShare}
+        createdShareToken={
+          activePublicShare && createdShareToken?.id === activePublicShare.id ? createdShareToken.token : null
+        }
         shareSaving={shareSaving}
         shareError={shareError}
         onPublishPublicShare={() => void handlePublishPublicShare()}

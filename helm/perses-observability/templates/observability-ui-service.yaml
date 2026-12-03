@@ -2,7 +2,7 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: perses-ui-enhanced
+  name: observability-ui
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "perses-observability.labels" . | nindent 4 }}
@@ -10,7 +10,7 @@ metadata:
 spec:
   type: {{ .Values.observabilityUi.service.type }}
   selector:
-    app: perses-ui-enhanced
+    app: observability-ui
     app.kubernetes.io/instance: {{ .Release.Name }}
   ports:
     - name: http

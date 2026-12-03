@@ -1,4 +1,5 @@
 import type { DatasourceTarget } from '@/lib/api/datasources';
+import { persesFetchFn, toProxyBasePath } from '@/lib/api/http';
 import {
   type LogLevel,
   type VictoriaLogEntry,
@@ -6,6 +7,7 @@ import {
   hasCustomLimitOrTransformPipe,
   queryVictoriaLogs,
 } from '@/lib/api/logs';
+import { splitFirstUnquotedPipe } from '@/lib/api/workspace';
 
 export interface NormalizedLogEntry {
   id: string;
@@ -261,15 +263,62 @@ export class VictoriaLogsDatasourceAdapter implements LogDatasourceAdapter {
     const limitPerPoll = options.limitPerPoll ?? 500;
 
     let stopped = false;
-    let timerId: number | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
     let activeAbort: AbortController | null = null;
     let lastSeenIso = new Date(Date.now() - initialLookbackMs).toISOString();
     let seenAtLastTimestamp = new Set<string>();
+    let reconnectAttempt = 0;
 
-    // Strip custom sort/limit pipes if present? Preserve filter part for live tail
-    const baseQuery = hasCustomLimitOrTransformPipe(options.query)
+    // /select/logsql/tail streams matching filter records as they arrive; strip trailing pipes if any.
+    const { filterPart } = splitFirstUnquotedPipe(options.query.trim() || '*');
+    const tailFilterQuery = filterPart || '*';
+    const basePollQuery = hasCustomLimitOrTransformPipe(options.query)
       ? options.query
       : `${options.query.trim() || '*'} | sort by (_time asc)`;
+
+    const scheduleTimer = (fn: () => void, delayMs: number) => {
+      if (stopped) return;
+      timerId = setTimeout(() => {
+        timerId = null;
+        fn();
+      }, delayMs);
+    };
+
+    const emitNormalizedBatch = (rawRecords: Array<Record<string, unknown>>) => {
+      if (stopped || rawRecords.length === 0) return;
+      const normalized = rawRecords
+        .map((raw, idx) => normalizeLogRecord(raw, idx))
+        .sort((a, b) => a.timestampMs - b.timestampMs || a.timestamp.localeCompare(b.timestamp));
+
+      const fresh: NormalizedLogEntry[] = [];
+      let maxIso = lastSeenIso;
+      let maxMs = parseTimestampMs(lastSeenIso);
+
+      for (const item of normalized) {
+        const itemFingerprint = `${item.timestamp}|${item.stream}|${item.message}`;
+        if (item.timestamp === lastSeenIso && seenAtLastTimestamp.has(itemFingerprint)) {
+          continue;
+        }
+        if (item.timestampMs > 0 && maxMs > 0) {
+          if (item.timestampMs < maxMs) continue;
+          if (item.timestampMs === maxMs && item.timestamp < lastSeenIso) continue;
+        }
+        fresh.push(item);
+
+        if (item.timestampMs > maxMs || (item.timestampMs === maxMs && item.timestamp > maxIso)) {
+          maxMs = item.timestampMs;
+          maxIso = item.timestamp;
+          seenAtLastTimestamp = new Set([itemFingerprint]);
+        } else if (item.timestamp === maxIso) {
+          seenAtLastTimestamp.add(itemFingerprint);
+        }
+      }
+
+      if (fresh.length > 0) {
+        lastSeenIso = maxIso;
+        options.onEntries(fresh);
+      }
+    };
 
     const pollOnce = async () => {
       if (stopped) return;
@@ -278,7 +327,7 @@ export class VictoriaLogsDatasourceAdapter implements LogDatasourceAdapter {
 
       try {
         const res = await queryVictoriaLogs(
-          baseQuery,
+          basePollQuery,
           limitPerPoll,
           lastSeenIso,
           nowIso,
@@ -287,39 +336,9 @@ export class VictoriaLogsDatasourceAdapter implements LogDatasourceAdapter {
         );
 
         if (stopped) return;
-
-        const normalized = res.entries
-          .map((raw, idx) => normalizeLogRecord(raw, idx))
-          .sort((a, b) => a.timestampMs - b.timestampMs || a.timestamp.localeCompare(b.timestamp));
-
-        const fresh: NormalizedLogEntry[] = [];
-        let maxIso = lastSeenIso;
-        let maxMs = parseTimestampMs(lastSeenIso);
-
-        for (const item of normalized) {
-          const itemFingerprint = `${item.timestamp}|${item.stream}|${item.message}`;
-          if (item.timestamp === lastSeenIso && seenAtLastTimestamp.has(itemFingerprint)) {
-            continue;
-          }
-          if (item.timestampMs > 0 && maxMs > 0) {
-            if (item.timestampMs < maxMs) continue;
-            if (item.timestampMs === maxMs && item.timestamp < lastSeenIso) continue;
-          }
-          fresh.push(item);
-
-          if (item.timestampMs > maxMs || (item.timestampMs === maxMs && item.timestamp > maxIso)) {
-            maxMs = item.timestampMs;
-            maxIso = item.timestamp;
-            seenAtLastTimestamp = new Set([itemFingerprint]);
-          } else if (item.timestamp === maxIso) {
-            seenAtLastTimestamp.add(itemFingerprint);
-          }
-        }
-
-        if (fresh.length > 0) {
-          lastSeenIso = maxIso;
-          options.onEntries(fresh);
-        } else if (seenAtLastTimestamp.size === 0) {
+        const prevSeen = seenAtLastTimestamp.size;
+        emitNormalizedBatch(res.entries);
+        if (res.entries.length === 0 && prevSeen === 0) {
           // Advance cursor slightly so empty windows don't repeatedly scan stale minutes
           lastSeenIso = nowIso;
         }
@@ -330,20 +349,117 @@ export class VictoriaLogsDatasourceAdapter implements LogDatasourceAdapter {
       } finally {
         activeAbort = null;
         if (!stopped) {
-          timerId = window.setTimeout(() => {
+          scheduleTimer(() => {
             void pollOnce();
           }, pollIntervalMs);
         }
       }
     };
 
-    void pollOnce();
+    const parseSseLine = (rawLine: string): Record<string, unknown> | null => {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith(':')) {
+        return null;
+      }
+      const payload = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed;
+      if (!payload) return null;
+      try {
+        const parsed = JSON.parse(payload) as unknown;
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const streamSse = async () => {
+      if (stopped) return;
+      activeAbort = new AbortController();
+      const tailUrl = `${toProxyBasePath(this.target)}/select/logsql/tail?query=${encodeURIComponent(tailFilterQuery)}`;
+
+      try {
+        const res = await persesFetchFn(tailUrl, {
+          method: 'GET',
+          credentials: 'include',
+          headers: { Accept: 'text/event-stream' },
+          signal: activeAbort.signal,
+        });
+
+        if (stopped) return;
+
+        // Fall back to /select/logsql/query polling only if tail endpoint is unavailable (404/405).
+        if (res.status === 404 || res.status === 405) {
+          activeAbort = null;
+          void pollOnce();
+          return;
+        }
+
+        if (!res.ok) {
+          const text = await res.text();
+          throw new Error(text || `Live tail HTTP ${res.status}`);
+        }
+
+        if (!res.body) {
+          throw new Error('Streaming response body unavailable for live tail');
+        }
+
+        reconnectAttempt = 0;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (!stopped) {
+          const { done, value } = await reader.read();
+          if (value) {
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() ?? '';
+            const batch: Array<Record<string, unknown>> = [];
+            for (const line of lines) {
+              const parsed = parseSseLine(line);
+              if (parsed) batch.push(parsed);
+            }
+            emitNormalizedBatch(batch);
+          }
+          if (done) {
+            break;
+          }
+        }
+
+        buffer += decoder.decode();
+        if (buffer.trim() && !stopped) {
+          const parsed = parseSseLine(buffer);
+          if (parsed) emitNormalizedBatch([parsed]);
+        }
+
+        activeAbort = null;
+        if (!stopped) {
+          scheduleTimer(() => {
+            void streamSse();
+          }, 1000);
+        }
+      } catch (err) {
+        activeAbort = null;
+        if (stopped) return;
+        if (err instanceof DOMException && (err.name === 'AbortError' || err.message.includes('aborted'))) return;
+        if (err instanceof Error && err.name === 'AbortError') return;
+        options.onError?.(err instanceof Error ? err : new Error(String(err)));
+        const delayMs = Math.min(10_000, 1000 * 2 ** reconnectAttempt);
+        reconnectAttempt += 1;
+        scheduleTimer(() => {
+          void streamSse();
+        }, delayMs);
+      }
+    };
+
+    void streamSse();
 
     return {
       stop: () => {
         stopped = true;
         if (timerId !== null) {
-          window.clearTimeout(timerId);
+          clearTimeout(timerId);
           timerId = null;
         }
         if (activeAbort) {

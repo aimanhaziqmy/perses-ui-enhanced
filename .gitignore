@@ -14,6 +14,7 @@ playwright-report/
 
 # Keep only the open-source deliverables tracked in git
 /*
+!/.github/
 !/.gitignore
 !/LICENSE
 !/NOTICE

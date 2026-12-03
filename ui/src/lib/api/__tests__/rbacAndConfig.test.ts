@@ -57,7 +57,7 @@ describe('RBAC capabilities (M5) and config error propagation (M4)', () => {
     ).rejects.toThrow();
   });
 
-  it('prefers decoded.usr first in getCurrentPersesUserClaims matching audit.js parseJwtActor', async () => {
+  it('prefers decoded.usr first in getCurrentPersesUserClaims matching BFF JWT claim precedence', async () => {
     const toBase64Url = (obj: unknown) =>
       btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     const header = toBase64Url({ alg: 'HS256', typ: 'JWT' });

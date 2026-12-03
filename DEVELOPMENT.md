@@ -1,4 +1,4 @@
-# Developer & Maintainer Guide (`perses-ui-enhanced`)
+# Developer & Maintainer Guide (`observability-ui`)
 
 This guide is for human engineers and AI agents modifying the **React/Nginx UI** (`ui/`) or the **Helm umbrella chart** (`helm/perses-observability/`).
 
@@ -103,7 +103,7 @@ docker run --rm --add-host perses.observability.svc.cluster.local:127.0.0.1 \
 
 ### Docker Image Build
 ```bash
-docker build -t perses-ui-enhanced:dev ./ui
+docker build -t observability-ui:dev ./ui
 ```
 
 ### Helm Chart Lint & Template Rendering

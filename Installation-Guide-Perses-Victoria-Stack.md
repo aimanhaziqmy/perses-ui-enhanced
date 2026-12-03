@@ -17,20 +17,20 @@ This guide walks through deploying the full observability stack (**Perses `0.55.
 ## Step 1: Clone the Repository & Build the UI Image
 
 ```bash
-git clone https://github.com/aimanhaziqmy/perses-ui-enhanced.git
-cd perses-ui-enhanced
+git clone https://github.com/observability/observability-ui.git
+cd observability-ui
 ```
 
 Build the UI container image (`ui/Dockerfile`):
 
 ```bash
-docker build -t perses-ui-enhanced:v1.1.26 ./ui
+docker build -t observability-ui:v1.1.26 ./ui
 ```
 
 Push it to your container registry, or if deploying on a single-node / RKE2 cluster without an external registry, import it directly into containerd's `k8s.io` namespace:
 
 ```bash
-docker save perses-ui-enhanced:v1.1.26 | sudo ctr --address /run/k3s/containerd/containerd.sock -n k8s.io images import -
+docker save observability-ui:v1.1.26 | sudo ctr --address /run/k3s/containerd/containerd.sock -n k8s.io images import -
 ```
 
 ---
@@ -141,12 +141,12 @@ persesAuth:
 observabilityUi:
   enabled: true
   image:
-    repository: perses-ui-enhanced
+    repository: observability-ui
     tag: "v1.1.26"
     pullPolicy: IfNotPresent
   listenerSet:
     enabled: true
-    name: perses-ui
+    name: observability-ui
     sectionName: https-ui
     port: 50555
     gatewayName: external

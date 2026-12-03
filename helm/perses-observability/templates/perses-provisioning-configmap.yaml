@@ -89,6 +89,20 @@ data:
         }
       },
       {
+        "kind": "GlobalRole",
+        "metadata": {
+          "name": "bff-reader"
+        },
+        "spec": {
+          "permissions": [
+            {
+              "actions": ["read"],
+              "scopes": ["GlobalRoleBinding", "GlobalVariable", "Project", "Dashboard", "Datasource", "GlobalDatasource", "Variable", "User"]
+            }
+          ]
+        }
+      },
+      {
         "kind": "GlobalRoleBinding",
         "metadata": {
           "name": "admin"
@@ -109,6 +123,23 @@ data:
           ]
         }
       }
+      {{- if .Values.observabilityUi.enabled }},
+      {
+        "kind": "GlobalRoleBinding",
+        "metadata": {
+          "name": "bff-reader"
+        },
+        "spec": {
+          "role": "bff-reader",
+          "subjects": [
+            {
+              "kind": "User",
+              "name": {{ default "perses-bff-reader" .Values.persesAuth.bffReaderUsername | quote }}
+            }
+          ]
+        }
+      }
+      {{- end }}
     ]
   {{- end }}
   {{- if $hasDatasources }}

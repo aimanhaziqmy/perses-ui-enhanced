@@ -1,23 +1,68 @@
+import { apiDelete, apiGetJson, apiSendJson, persesFetchFn, throwForBadResponse } from '@/lib/api/http';
+
 export interface PublicShareEntry {
-  token: string;
+  id: string;
   project: string;
   dashboard: string;
   panel?: string;
+  label?: string;
   allowedNamespaces: string[];
-  enabled: boolean;
   createdBy: string;
   createdAt: string;
+  expiresAt?: string;
 }
 
 export interface PublicSharesConfig {
   shares: PublicShareEntry[];
 }
 
-export const PUBLIC_SHARES_VAR_NAME = 'perses_ui_public_shares';
+export interface CreatePublicShareInput {
+  project: string;
+  dashboard: string;
+  panel?: string;
+  label?: string;
+  allowedNamespaces: string[];
+  expiresAt?: string;
+}
+
+export interface CreatePublicShareResponse {
+  share: PublicShareEntry;
+  token: string;
+}
+
 const EMPTY_PUBLIC_SHARES: PublicSharesConfig = { shares: [] };
 
 export function isPublicShareFeatureEnabled(): boolean {
-  return false;
+  return true;
+}
+
+export function normalizePublicShareEntry(raw: unknown): PublicShareEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Partial<PublicShareEntry>;
+  const id = typeof item.id === 'string' ? item.id.trim() : '';
+  const project = typeof item.project === 'string' ? item.project.trim() : '';
+  const dashboard = typeof item.dashboard === 'string' ? item.dashboard.trim() : '';
+  if (!id || !project || !dashboard) return null;
+
+  const panel = typeof item.panel === 'string' && item.panel.trim() ? item.panel.trim() : undefined;
+  const label = typeof item.label === 'string' && item.label.trim() ? item.label.trim() : undefined;
+  const expiresAt = typeof item.expiresAt === 'string' && item.expiresAt.trim() ? item.expiresAt.trim() : undefined;
+  const rawNs = Array.isArray(item.allowedNamespaces) ? item.allowedNamespaces : [];
+  const allowedNamespaces = Array.from(
+    new Set(rawNs.map((ns) => (typeof ns === 'string' ? ns.trim() : '')).filter(Boolean)),
+  );
+
+  return {
+    id,
+    project,
+    dashboard,
+    ...(panel ? { panel } : {}),
+    ...(label ? { label } : {}),
+    allowedNamespaces,
+    createdBy: typeof item.createdBy === 'string' ? item.createdBy : '',
+    createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+    ...(expiresAt ? { expiresAt } : {}),
+  };
 }
 
 export function normalizePublicSharesConfig(raw: unknown): PublicSharesConfig {
@@ -27,52 +72,58 @@ export function normalizePublicSharesConfig(raw: unknown): PublicSharesConfig {
   const shares: PublicShareEntry[] = [];
 
   for (const item of list) {
-    if (!item || typeof item !== 'object') continue;
-    const token = typeof item.token === 'string' ? item.token.trim() : '';
-    const project = typeof item.project === 'string' ? item.project.trim() : '';
-    const dashboard = typeof item.dashboard === 'string' ? item.dashboard.trim() : '';
-    if (!token || !project || !dashboard || seen.has(token)) continue;
-    seen.add(token);
-
-    const panel = typeof item.panel === 'string' && item.panel.trim() ? item.panel.trim() : undefined;
-    const rawNs = Array.isArray(item.allowedNamespaces) ? item.allowedNamespaces : [];
-    const allowedNamespaces = Array.from(
-      new Set(rawNs.map((ns) => (typeof ns === 'string' ? ns.trim() : '')).filter(Boolean)),
-    );
-
-    shares.push({
-      token,
-      project,
-      dashboard,
-      ...(panel ? { panel } : {}),
-      allowedNamespaces,
-      enabled: item.enabled !== false,
-      createdBy: typeof item.createdBy === 'string' ? item.createdBy : '',
-      createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
-    });
+    const entry = normalizePublicShareEntry(item);
+    if (!entry || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    shares.push(entry);
   }
 
   return { shares };
-}
-
-export function generateShareToken(): string {
-  if (typeof globalThis.crypto === 'undefined' || typeof globalThis.crypto.getRandomValues !== 'function') {
-    throw new Error('Web Crypto API is required to generate secure share tokens');
-  }
-  const bytes = new Uint8Array(18);
-  globalThis.crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export async function fetchPublicShares(): Promise<PublicSharesConfig> {
   if (!isPublicShareFeatureEnabled()) {
     return EMPTY_PUBLIC_SHARES;
   }
-  return EMPTY_PUBLIC_SHARES;
+  const raw = await apiGetJson<{ shares?: unknown[] }>('/api/shares');
+  return normalizePublicSharesConfig(raw);
 }
 
-export async function savePublicShares(_config: PublicSharesConfig): Promise<PublicSharesConfig> {
-  throw new Error('Public unauthenticated dashboard shares are disabled until Phase 1 Go BFF.');
+export async function createPublicShare(input: CreatePublicShareInput): Promise<CreatePublicShareResponse> {
+  const res = await apiSendJson<CreatePublicShareResponse>('/api/shares', 'POST', input);
+  const normalized = normalizePublicShareEntry(res?.share);
+  if (!normalized || typeof res?.token !== 'string' || !res.token.trim()) {
+    throw new Error('Invalid create share response from BFF');
+  }
+  return {
+    share: normalized,
+    token: res.token.trim(),
+  };
+}
+
+export async function deletePublicShare(id: string): Promise<void> {
+  await apiDelete(`/api/shares/${encodeURIComponent(id)}`);
+}
+
+export async function resolvePublicShare(token: string): Promise<PublicShareEntry> {
+  const endpoint = '/api/public/shares/resolve';
+  const res = await persesFetchFn(endpoint, {
+    method: 'GET',
+    credentials: 'include',
+    headers: {
+      Accept: 'application/json',
+      'X-Perses-Share-Token': token.trim(),
+    },
+  });
+  if (!res.ok) {
+    await throwForBadResponse(res, endpoint);
+  }
+  const raw = (await res.json()) as unknown;
+  const entry = normalizePublicShareEntry(raw);
+  if (!entry) {
+    throw new Error('Invalid public share resolve response from BFF');
+  }
+  return entry;
 }
 
 export function findShareForTarget(
@@ -83,41 +134,6 @@ export function findShareForTarget(
 ): PublicShareEntry | undefined {
   const targetPanel = panel?.trim() || undefined;
   return config.shares.find(
-    (s) => s.enabled && s.project === project && s.dashboard === dashboard && (s.panel || undefined) === targetPanel,
+    (s) => s.project === project && s.dashboard === dashboard && (s.panel || undefined) === targetPanel,
   );
-}
-
-export function upsertPublicShare(
-  config: PublicSharesConfig,
-  entry: Omit<PublicShareEntry, 'token' | 'createdAt' | 'enabled'> & { token?: string },
-): { config: PublicSharesConfig; entry: PublicShareEntry } {
-  const targetPanel = entry.panel?.trim() || undefined;
-  const existing = findShareForTarget(config, entry.project, entry.dashboard, targetPanel);
-  const normalizedNs = Array.from(
-    new Set(entry.allowedNamespaces.map((ns) => ns.trim()).filter(Boolean)),
-  );
-  const nextEntry: PublicShareEntry = {
-    token: entry.token?.trim() || existing?.token || generateShareToken(),
-    project: entry.project,
-    dashboard: entry.dashboard,
-    ...(targetPanel ? { panel: targetPanel } : {}),
-    allowedNamespaces: normalizedNs,
-    enabled: true,
-    createdBy: entry.createdBy,
-    createdAt: new Date().toISOString(),
-  };
-
-  const remaining = config.shares.filter(
-    (s) => !(s.project === entry.project && s.dashboard === entry.dashboard && (s.panel || undefined) === targetPanel),
-  );
-  return {
-    config: normalizePublicSharesConfig({ shares: [...remaining, nextEntry] }),
-    entry: nextEntry,
-  };
-}
-
-export function revokePublicShare(config: PublicSharesConfig, token: string): PublicSharesConfig {
-  return normalizePublicSharesConfig({
-    shares: config.shares.filter((s) => s.token !== token),
-  });
 }

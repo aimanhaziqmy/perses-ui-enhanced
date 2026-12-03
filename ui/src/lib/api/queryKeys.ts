@@ -48,7 +48,7 @@ export const queryKeys = {
   alertRulesConfig: ['perses', 'alert-rules-config'] as const,
   logPresetsConfig: ['perses', 'log-presets-config'] as const,
   explorerDefaultsConfig: ['perses', 'explorer-defaults-config'] as const,
-  workspaceMap: ['perses', 'workspace-map'] as const,
+  sessionMe: ['perses', 'session-me'] as const,
   roleViewPermissions: ['perses', 'role-view-permissions'] as const,
   publicShares: ['perses', 'public-shares'] as const,
 

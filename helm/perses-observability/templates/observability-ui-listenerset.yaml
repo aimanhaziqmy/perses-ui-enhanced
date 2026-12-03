@@ -40,7 +40,7 @@ data:
 apiVersion: gateway.networking.k8s.io/v1
 kind: ListenerSet
 metadata:
-  name: {{ default "perses-ui" $ls.name }}
+  name: {{ default "observability-ui" $ls.name }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "perses-observability.labels" . | nindent 4 }}

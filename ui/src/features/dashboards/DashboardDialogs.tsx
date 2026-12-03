@@ -109,11 +109,12 @@ export interface DashboardDialogsProps {
   shareCopied: 'url' | 'iframe' | null;
   onSetShareCopied: React.Dispatch<React.SetStateAction<'url' | 'iframe' | null>>;
   isSiteAdmin: boolean;
-  guestDashboardsEnabled: boolean;
+  workspaceIsolationEnabled: boolean;
   availableNamespaces: string[];
   shareNamespaceScope: string;
   onChangeShareNamespaceScope: (val: string) => void;
   activePublicShare: PublicShareEntry | undefined;
+  createdShareToken: string | null;
   shareSaving: boolean;
   shareError: string | null;
   onPublishPublicShare: () => void;
@@ -192,11 +193,12 @@ export function DashboardDialogs({
   shareCopied,
   onSetShareCopied,
   isSiteAdmin,
-  guestDashboardsEnabled,
+  workspaceIsolationEnabled,
   availableNamespaces,
   shareNamespaceScope,
   onChangeShareNamespaceScope,
   activePublicShare,
+  createdShareToken,
   shareSaving,
   shareError,
   onPublishPublicShare,
@@ -542,11 +544,11 @@ export function DashboardDialogs({
             if (shareBare) {
               params.set('bare', '1');
             }
-            if (shareVisibility === 'public' && activePublicShare?.token) {
-              params.set('share', activePublicShare.token);
+            if (shareVisibility === 'public' && createdShareToken) {
+              params.set('share', createdShareToken);
             }
             const queryStr = params.toString();
-            const canShowPublicUrl = shareVisibility === 'private' || Boolean(activePublicShare?.token);
+            const canShowPublicUrl = shareVisibility === 'private' || Boolean(createdShareToken);
             const embedUrl = canShowPublicUrl
               ? `${origin}/embed/projects/${encodeURIComponent(shareTarget.project)}/dashboards/${encodeURIComponent(shareTarget.dashboard.metadata.name)}${queryStr ? `?${queryStr}` : ''}`
               : '';
@@ -593,12 +595,8 @@ export function DashboardDialogs({
                     >
                       <MenuItem value="private">Private (Requires Login Session)</MenuItem>
                       <MenuItem value="public" disabled={!isSiteAdmin || !isPublicShareFeatureEnabled()}>
-                        Public (Guest Role + Token)
-                        {!isPublicShareFeatureEnabled()
-                          ? ' — Disabled until Go BFF'
-                          : !isSiteAdmin
-                            ? ' — Admin only'
-                            : ''}
+                        Public (Scoped Share Token)
+                        {!isSiteAdmin ? ' — Admin only' : ''}
                       </MenuItem>
                     </Select>
                   </FormControl>
@@ -637,32 +635,52 @@ export function DashboardDialogs({
 
                 {shareVisibility === 'public' ? (
                   <Stack spacing={1.5}>
-                    {!guestDashboardsEnabled && (
-                      <Alert severity="warning">
-                        The <code>guest</code> role currently has <strong>Dashboards</strong> disabled. Enable{' '}
-                        <strong>Dashboards (Overview)</strong> for <code>guest</code> in{' '}
-                        <strong>Site Settings → Role View Permissions</strong> so unauthenticated viewers can load this
-                        link.
+                    {activePublicShare && !createdShareToken && (
+                      <Alert severity="info">
+                        An active public share exists (scope:{' '}
+                        <strong>{activePublicShare.allowedNamespaces.join(', ') || '*'}</strong>, created by{' '}
+                        {activePublicShare.createdBy || 'admin'}). Share tokens are shown once upon creation — click{' '}
+                        <strong>Regenerate Link</strong> to issue a new token URL or <strong>Revoke Link</strong> to
+                        disable access.
+                      </Alert>
+                    )}
+                    {createdShareToken && (
+                      <Alert severity="success">
+                        Share token generated. Copy the Embed URL below now — for security, the Go BFF stores only a
+                        SHA-256 hash and will not show this token again after closing this dialog.
                       </Alert>
                     )}
                     {shareError && <Alert severity="error">{shareError}</Alert>}
-                    <FormControl size="small" fullWidth>
-                      <InputLabel id="share-ns-scope-label">Tenant Namespace Scope</InputLabel>
-                      <Select
-                        labelId="share-ns-scope-label"
+                    {workspaceIsolationEnabled && availableNamespaces.length === 0 ? (
+                      <TextField
                         label="Tenant Namespace Scope"
+                        size="small"
+                        fullWidth
+                        placeholder="e.g. payments-prod"
                         value={shareNamespaceScope}
                         onChange={(e) => onChangeShareNamespaceScope(e.target.value)}
                         disabled={shareSaving}
-                      >
-                        <MenuItem value="*">All namespaces (*)</MenuItem>
-                        {availableNamespaces.map((ns) => (
-                          <MenuItem key={ns} value={ns}>
-                            {ns}
-                          </MenuItem>
-                        ))}
-                      </Select>
-                    </FormControl>
+                        helperText="Workspace isolation requires an explicit namespace (wildcard * is disabled)."
+                      />
+                    ) : (
+                      <FormControl size="small" fullWidth>
+                        <InputLabel id="share-ns-scope-label">Tenant Namespace Scope</InputLabel>
+                        <Select
+                          labelId="share-ns-scope-label"
+                          label="Tenant Namespace Scope"
+                          value={shareNamespaceScope}
+                          onChange={(e) => onChangeShareNamespaceScope(e.target.value)}
+                          disabled={shareSaving}
+                        >
+                          {!workspaceIsolationEnabled && <MenuItem value="*">All namespaces (*)</MenuItem>}
+                          {availableNamespaces.map((ns) => (
+                            <MenuItem key={ns} value={ns}>
+                              {ns}
+                            </MenuItem>
+                          ))}
+                        </Select>
+                      </FormControl>
+                    )}
                     <Stack direction="row" spacing={1} alignItems="center">
                       <Button
                         variant="contained"
@@ -673,7 +691,7 @@ export function DashboardDialogs({
                         {shareSaving
                           ? 'Saving...'
                           : activePublicShare
-                            ? 'Update Public Scope'
+                            ? 'Regenerate Link'
                             : 'Publish Public Link'}
                       </Button>
                       {activePublicShare && (

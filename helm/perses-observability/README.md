@@ -1,6 +1,6 @@
 # perses-observability Umbrella Helm Chart
 
-Turnkey Kubernetes Helm chart bundling the complete **Perses + VictoriaMetrics + VictoriaLogs + perses-ui-enhanced** observability stack.
+Turnkey Kubernetes Helm chart bundling the complete **Perses + VictoriaMetrics + VictoriaLogs + observability-ui** observability stack.
 
 ## Included Components
 
@@ -11,7 +11,7 @@ Turnkey Kubernetes Helm chart bundling the complete **Perses + VictoriaMetrics +
 | **Kubernetes Event Exporter** | `ghcr.io/resmoio/kubernetes-event-exporter` | Streams Kubernetes cluster lifecycle events into VictoriaLogs |
 | **VictoriaMetrics Single** | `victoria-metrics-single` (`0.51.0`) | Time-series metrics DB & PromQL scraper (`node-exporter`, `kube-state-metrics`, `dcgm-exporter`, `cAdvisor`) |
 | **Perses Backend** | `perses` (`0.24.0`, app `v0.55.1`) | Untouched upstream Go backend with auth, RBAC, dashboards & plugin serving |
-| **Enhanced UI Shell** | `perses-ui-enhanced` | Custom React UI + hardened Nginx `njs` gateway (`audit.js`) enforcing auth, tenant namespace scoping, and guest share tokens |
+| **Enhanced UI Shell** | `observability-ui` | Custom React UI + hardened Go BFF gateway enforcing auth, tenant namespace scoping, and guest share tokens |
 | **Optional `vmauth` & `oauth2-proxy`** | Disabled by default | Multi-tenant LogQL proxy & OIDC reverse-proxy gate |
 
 ---
@@ -71,8 +71,8 @@ helm upgrade --install observability . \
 | `persesProvisioning.seedDashboards` | `true` | Seed starter dashboards when `persesProvisioning.enabled` and `seedProjects` are `true` |
 | `perses.config.security.authentication.disable_sign_up` | `false` | Allow creating local native users via the UI / `/api/v1/users` |
 | `perses.config.security.cookie.secure` | `false` | Set to `true` when exposed over HTTPS |
-| `observabilityUi.enabled` | `true` | Deploy `perses-ui-enhanced` frontend container |
-| `observabilityUi.image.repository` | `ghcr.io/aimanhaziqmy/perses-ui-enhanced` | Custom UI container image repository |
+| `observabilityUi.enabled` | `true` | Deploy `observability-ui` frontend container |
+| `observabilityUi.image.repository` | `ghcr.io/observability/observability-ui` | Custom UI container image repository |
 | `observabilityUi.httpRoute.enabled` | `false` | Create Gateway API `HTTPRoute` for the UI |
 
 ---

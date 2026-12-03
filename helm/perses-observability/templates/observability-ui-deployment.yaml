@@ -1,8 +1,12 @@
 {{- if .Values.observabilityUi.enabled }}
+{{- $ws := .Values.observabilityUi.workspaceIsolation | default dict }}
+{{- $shares := .Values.observabilityUi.publicShares | default dict }}
+{{- $oidc := .Values.observabilityUi.oidc | default dict }}
+{{- $trustedCidrs := .Values.observabilityUi.trustedProxyCidrs | default (list "127.0.0.1/32" "::1/128" "10.42.0.0/16") }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: perses-ui-enhanced
+  name: observability-ui
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "perses-observability.labels" . | nindent 4 }}
@@ -11,21 +15,16 @@ spec:
   replicas: {{ .Values.observabilityUi.replicaCount }}
   selector:
     matchLabels:
-      app: perses-ui-enhanced
+      app: observability-ui
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
       labels:
-        app: perses-ui-enhanced
+        app: observability-ui
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: observability-ui
-      annotations:
-        checksum/nginx-config: {{ include (print $.Template.BasePath "/observability-ui-nginx-configmap.yaml") . | sha256sum }}
     spec:
-      {{- $ws := .Values.observabilityUi.workspaceIsolation | default dict }}
-      {{- if $ws.enabled }}
       serviceAccountName: perses-ui-workspace-reader
-      {{- end }}
       {{- with .Values.observabilityUi.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -41,26 +40,47 @@ spec:
         - name: observability-ui
           image: "{{ .Values.observabilityUi.image.repository }}:{{ .Values.observabilityUi.image.tag }}"
           imagePullPolicy: {{ .Values.observabilityUi.image.pullPolicy }}
-          {{- if $ws.enabled }}
           env:
+            - name: LISTEN_ADDR
+              value: ":8080"
+            - name: STATIC_DIR
+              value: "/usr/share/nginx/html"
+            - name: PERSES_UPSTREAM
+              value: "http://{{ include "perses-observability.perses.serviceName" . }}.{{ .Release.Namespace }}.svc.cluster.local:8080"
+            - name: TRUSTED_PROXY_CIDRS
+              value: {{ join "," $trustedCidrs | quote }}
             - name: WORKSPACE_ISOLATION_ENABLED
-              value: "true"
-          command:
-            - sh
-            - -c
-            - |
-              (while true; do
-                TOKEN_FILE="/var/run/secrets/kubernetes.io/serviceaccount/token"
-                if [ -f "$TOKEN_FILE" ]; then
-                  RAW=$(curl -s --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt --max-time 5 -H "Authorization: Bearer $(cat "$TOKEN_FILE")" "https://kubernetes.default.svc{{ default "/api/v1/namespaces" $ws.workspaceApiPath }}" 2>/dev/null)
-                  if echo "$RAW" | grep -q '"items"'; then
-                    printf '{"enabled":true,"data":%s}\n' "$RAW" > /tmp/workspace-map.json.tmp && mv /tmp/workspace-map.json.tmp /tmp/workspace-map.json
-                  fi
-                fi
-                sleep {{ default 30 $ws.syncIntervalSeconds }}
-              done) &
-              exec nginx -g "daemon off;"
-          {{- end }}
+              value: {{ default false $ws.enabled | quote }}
+            - name: WORKSPACE_API_PATH
+              value: {{ default "/api/v1/namespaces" $ws.workspaceApiPath | quote }}
+            - name: WORKSPACE_SYNC_INTERVAL
+              value: "{{ default 30 $ws.syncIntervalSeconds }}s"
+            - name: SHARES_SECRET_NAME
+              value: {{ default "perses-ui-public-shares" $shares.secretName | quote }}
+            - name: SHARES_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: BFF_PERSES_USERNAME
+              value: {{ default "perses-bff-reader" .Values.persesAuth.bffReaderUsername | quote }}
+            - name: BFF_PERSES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default "perses-ui-bff-auth" .Values.persesAuth.bffExistingSecret | quote }}
+                  key: password
+                  optional: false
+            {{- if $oidc.endSessionUrl }}
+            - name: OIDC_END_SESSION_URL
+              value: {{ $oidc.endSessionUrl | quote }}
+            {{- end }}
+            {{- if $oidc.clientId }}
+            - name: OIDC_CLIENT_ID
+              value: {{ $oidc.clientId | quote }}
+            {{- end }}
+            {{- if $oidc.postLogoutRedirectUri }}
+            - name: OIDC_POST_LOGOUT_REDIRECT_URI
+              value: {{ $oidc.postLogoutRedirectUri | quote }}
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080
@@ -74,7 +94,7 @@ spec:
             timeoutSeconds: 3
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
             initialDelaySeconds: 3
             periodSeconds: 10
@@ -87,25 +107,4 @@ spec:
             capabilities:
               drop:
                 - ALL
-          volumeMounts:
-            - name: nginx-conf
-              mountPath: /etc/nginx/conf.d/default.conf
-              subPath: default.conf
-              readOnly: true
-            - name: nginx-cache
-              mountPath: /var/cache/nginx
-            - name: nginx-run
-              mountPath: /var/run
-            - name: tmp
-              mountPath: /tmp
-      volumes:
-        - name: nginx-conf
-          configMap:
-            name: perses-ui-enhanced-nginx
-        - name: nginx-cache
-          emptyDir: {}
-        - name: nginx-run
-          emptyDir: {}
-        - name: tmp
-          emptyDir: {}
 {{- end }}

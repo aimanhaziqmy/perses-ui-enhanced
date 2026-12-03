@@ -1,13 +1,11 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { queryKeys } from '@/lib/api/queryKeys';
-import { fetchPersesUser } from '@/lib/api/rbac';
 import {
   NO_WORKSPACE_SENTINEL,
-  fetchWorkspaceMap,
+  type UserWorkspaceScope,
   getNamespaceScopeKey,
-  resolveUserWorkspaces,
   setEnforcedNamespaces,
 } from '@/lib/api/workspace';
 
@@ -23,81 +21,27 @@ function isPersesScopedQueryKey(queryKey: readonly unknown[]): boolean {
 }
 
 export function useWorkspaceScope({
-  sessionAuthenticated,
+  workspaceIsolationEnabled,
+  workspaces,
+  availableNamespaces,
   authEnabled,
   isSiteAdmin,
-  currentUsername,
-  userSub,
   searchParams,
 }: {
-  sessionAuthenticated: boolean;
+  workspaceIsolationEnabled: boolean;
+  workspaces?: UserWorkspaceScope[];
+  availableNamespaces?: string[];
   authEnabled: boolean;
   isSiteAdmin: boolean;
-  currentUsername: string;
-  userSub: string;
   searchParams: URLSearchParams;
 }) {
   const queryClient = useQueryClient();
   const [selectedWorkspaceNs, setSelectedWorkspaceNs] = useState<string>('');
 
-  const { data: workspaceMap, isLoading: loadingWorkspaceMap } = useQuery({
-    queryKey: queryKeys.workspaceMap,
-    queryFn: fetchWorkspaceMap,
-    enabled: sessionAuthenticated,
-    refetchInterval: 30000,
-    retry: false,
-  });
-
-  const { data: currentUserResource } = useQuery({
-    queryKey: queryKeys.persesUser(currentUsername),
-    queryFn: () => fetchPersesUser(currentUsername),
-    enabled:
-      sessionAuthenticated &&
-      authEnabled &&
-      Boolean(workspaceMap?.enabled) &&
-      !isSiteAdmin &&
-      Boolean(currentUsername) &&
-      currentUsername !== 'guest',
-    retry: false,
-  });
-
-  const workspaceSubjects = useMemo(() => {
-    const out: string[] = [];
-    if (userSub) out.push(userSub);
-    const oauthList = currentUserResource?.spec?.oauthProviders ?? [];
-    for (const p of oauthList) {
-      if (p.subject) out.push(p.subject);
-      if (p.email) out.push(p.email);
-    }
-    const fullName = [currentUserResource?.spec?.firstName, currentUserResource?.spec?.lastName]
-      .filter(Boolean)
-      .join(' ')
-      .trim();
-    if (fullName) out.push(fullName);
-    return out;
-  }, [userSub, currentUserResource]);
-
-  const userWorkspaces = useMemo(
-    () => resolveUserWorkspaces(workspaceMap, currentUsername, workspaceSubjects),
-    [workspaceMap, currentUsername, workspaceSubjects],
-  );
-
-  const allWorkspaceNamespaces = useMemo<string[]>(() => {
-    const items = workspaceMap?.data?.items ?? [];
-    const seen = new Set<string>();
-    for (const item of items) {
-      const ns =
-        item.spec?.namespace ||
-        item.status?.namespaceRef?.name ||
-        item.metadata?.labels?.['otterscale.io/namespace'] ||
-        item.metadata?.name ||
-        '';
-      if (ns) seen.add(ns);
-    }
-    return Array.from(seen).sort();
-  }, [workspaceMap]);
-
-  const isNamespaceScoped = Boolean(workspaceMap?.enabled && authEnabled && !isSiteAdmin);
+  const userWorkspaces = useMemo(() => workspaces ?? [], [workspaces]);
+  const allWorkspaceNamespaces = useMemo(() => availableNamespaces ?? [], [availableNamespaces]);
+  const isNamespaceScoped = Boolean(workspaceIsolationEnabled && authEnabled && !isSiteAdmin);
+  const loadingWorkspaceMap = false;
 
   const activeScopedNamespaces = useMemo<string[] | null>(() => {
     if (!isNamespaceScoped) return null;
@@ -192,7 +136,6 @@ export function useWorkspaceScope({
   }, [searchParams]);
 
   return {
-    workspaceMap,
     loadingWorkspaceMap,
     userWorkspaces,
     allWorkspaceNamespaces,

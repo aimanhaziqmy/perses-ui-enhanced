@@ -1,4 +1,4 @@
-# perses-ui-enhanced
+# observability-ui
 
 An enhanced, Nightingale-inspired open-source React UI shell and turnkey Kubernetes umbrella Helm chart combining **Perses** (untouched upstream Go backend + embedded `@perses-dev/*` modules), **VictoriaMetrics**, and **VictoriaLogs** into one unified observability stack.
 
@@ -9,7 +9,7 @@ An enhanced, Nightingale-inspired open-source React UI shell and turnkey Kuberne
 ```mermaid
 flowchart LR
   User["Browser Client (Light/Dark UI)"] -->|HTTPS| GW["Kubernetes Gateway API (HTTPRoute / ListenerSet)"]
-  GW -->|HTTP :8080| UI["perses-ui-enhanced (Nginx + React SPA)"]
+  GW -->|HTTP :8080| UI["observability-ui (Nginx + React SPA)"]
 
   subgraph Auth ["Authentication & RBAC"]
     IdP["External OIDC / OAuth2 IdP (Keycloak, Okta, Google, GitHub)"]
@@ -111,7 +111,7 @@ helm upgrade --install observability ./helm/perses-observability \
 
 ### 3. Access the UI
 ```bash
-kubectl port-forward -n observability svc/perses-ui-enhanced 8080:8080
+kubectl port-forward -n observability svc/observability-ui 8080:8080
 ```
 Open `http://localhost:8080` and sign in with:
 - **Username**: `admin` (from `persesAuth.nativeAdminUsername`)
@@ -182,7 +182,7 @@ To grant OIDC users Viewer access automatically on first login, either:
 ## Building & Testing the Custom UI Container
 
 ```bash
-docker build -t ghcr.io/aimanhaziqmy/perses-ui-enhanced:v1.1.48 ./ui
+docker build -t ghcr.io/observability/observability-ui:v1.1.48 ./ui
 ```
 
 ### Local UI Development & Quality Checks
