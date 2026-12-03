@@ -165,7 +165,7 @@ All write/admin UI controls are gated by Perses RBAC permissions (`/api/v1/users
 - **Organization (`Users`, `Roles`)** and **System → Site settings** are hidden from non-admin users.
 - **Dashboards** opens in read-only mode (`isReadonly`) for viewers, hiding **New project**, **New dashboard**, **Edit**, **Clone**, and **Delete**.
 - **Integrations → Data sources** and **Alerting → On-Demand Checks** stay read-only, hiding write actions.
-- **Explorer (`Metrics`, `Logs`, `Traces`)** and **Infrastructure (`Hosts`, `Events`)** remain open for querying.
+- **Explorer (`Metrics`, `Logs`, `Traces`)** and **Infrastructure (`Events`)** remain open for querying. **Infrastructure → Hosts** (node/DCGM GPU metrics) is an admin-plane view: because node-level metrics lack Kubernetes `namespace` labels, non-admin users see an admin-plane notice when `workspaceIsolation.enabled=true`.
 
 To grant OIDC users Viewer access, assign a Perses Project `RoleBinding` (e.g., `viewer`) on their specific Project under **Organization → Users** (or via `/api/v1/projects/{project}/rolebindings`).
 

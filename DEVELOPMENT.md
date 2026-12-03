@@ -1,6 +1,6 @@
 # Developer & Maintainer Guide (`observability-ui`)
 
-This guide is for human engineers and AI agents modifying the **React/Nginx UI** (`ui/`) or the **Helm umbrella chart** (`helm/perses-observability/`).
+This guide is for human engineers and AI agents modifying the **React + TypeScript SPA & Go BFF Gateway** (`ui/`) or the **Helm umbrella chart** (`helm/perses-observability/`).
 
 ---
 
@@ -8,49 +8,61 @@ This guide is for human engineers and AI agents modifying the **React/Nginx UI**
 
 ```text
 .
-├── ui/
-│   ├── Dockerfile            # Multi-stage Node 24 build -> nginx-unprivileged:1.27-alpine + ngx_http_js_module
-│   ├── .dockerignore         # Excludes node_modules and dist from Docker build context
-│   ├── nginx.conf            # Gateway routing, auth gate, and JSON audit logging
-│   ├── njs/audit.js          # Nginx njs actor extraction (X-Forwarded-User / jwtPayload / Bearer)
-│   └── src/
-│       ├── api/              # Modular API clients (http, auth, workspace, logs, metrics, traces, alerts, etc.)
-│       ├── components/       # Shared UI components (ViewStates, EChart, LogDetailDrawer, BackendAlertsPanel)
-│       ├── views/            # Route-level lazy views
-│       └── App.tsx           # Routes & ErrorBoundary
+├── .github/workflows/ci.yml    # Go BFF (vet, test -race, build), UI (typecheck, lint, test, build), Helm lint CI
 ├── helm/
-│   ├── perses-observability/ # Main open-source Helm umbrella chart (Perses + VictoriaLogs + VictoriaMetrics + vmalert + Alertmanager)
-│   └── vlcollector/          # Standalone VictoriaLogs DaemonSet collector values
-├── README.md
-└── Installation-Guide-Perses-Victoria-Stack.md
+│   └── perses-observability/   # Main open-source Helm umbrella chart (Perses + VictoriaLogs + VictoriaMetrics + VictoriaTraces + UI + NetworkPolicies)
+├── template/
+│   └── docker/                 # Standalone Docker Compose template (Perses + UI + bootstrap.sh)
+├── ui/
+│   ├── Dockerfile              # Multi-stage Node 24 + Go 1.24.4 -> Alpine 3.21 unprivileged BFF image
+│   ├── .dockerignore           # Excludes node_modules and dist from Docker build context
+│   ├── gateway/                # Go BFF gateway (module observability/bff)
+│   │   ├── cmd/bff/            # BFF entrypoint
+│   │   └── internal/
+│   │       ├── audit/          # Structured JSON audit middleware & trusted-proxy CIDR checks
+│   │       ├── config/         # Environment config & validation
+│   │       ├── perses/         # Caller verification (/api/v1/users/{actor}/permissions), SA client, RBAC views
+│   │       ├── promql/         # prom-label-proxy AST namespace scoping for PromQL & match[] selectors
+│   │       ├── proxy/          # /proxy/* scoping (PromQL, LogsQL + SSE tail, TraceQL/Jaeger/OTLP span filtering)
+│   │       ├── server/         # HTTP router, /api/me, /api/shares, /api/public/branding, static SPA serving
+│   │       ├── shares/         # SHA-256 hashed public shares store (K8s Secret with RV concurrency + FileBackend)
+│   │       └── workspace/      # Kubernetes List+Watch workspace/namespace resolver
+│   ├── e2e/                    # Playwright + @axe-core/playwright E2E & accessibility specs
+│   └── src/
+│       ├── app/                # App shell, layout, router, providers, lazy <PersesRuntimeBoundary>
+│       ├── components/ui/      # Shared UI primitives (ViewStates, JsonViewer, LiteEChart, AppErrorBoundary)
+│       ├── features/           # Isolated feature modules (auth, dashboards, logs, metrics, traces, alerts, hosts, datasources, users, roles, site-settings, workspace)
+│       ├── lib/                # API clients, queryKeys, RBAC, workspace scoping, virtual windowing, formatting, export
+│       └── theme/              # Light/Dark MUI & ECharts theme tokens
+├── LICENSE
+├── NOTICE
+└── README.md
 ```
 
 ---
 
-## 2. Architecture & Security Boundaries (ISO 27001 A.8.15 Ready)
+## 2. Architecture & Security Boundaries
 
 Request and data flow:
 
-1. **Browser → Nginx (`observability-ui`, `:8080`)**
-   - Serves the React SPA (`dist/`).
-   - Loads `ngx_http_js_module.so` + `/etc/nginx/njs/audit.js` to extract `$audit_actor` and `$is_authenticated`.
-   - Blocks unauthenticated calls to `/api/v1/*` and `/proxy/*` with `401` (except `/api/v1/health` and `GET /api/v1/globalvariables/perses-ui-site-settings` for login-screen branding).
-   - Emits structured `perses_audit` JSON logs to `/dev/stdout` for all mutations (`POST`/`PUT`/`PATCH`/`DELETE`), logouts (`GET /api/auth/logout`), and LogsQL queries/exports (`GET /proxy/.*/select/logsql/`).
+1. **Browser → Go BFF (`observability-ui`, `:8080`)**
+   - Serves the static Vite SPA (`STATIC_DIR`, default `/usr/share/nginx/html`) with security headers and gzip compression.
+   - Emits structured `perses_audit` JSON logs to stdout (`internal/audit`) for API, proxy, auth, and share requests.
+   - `VerifyCaller` (`internal/perses`) extracts a single unambiguous credential (Bearer JWT, Perses JWT cookies, or trusted-proxy headers only from `TRUSTED_PROXY_CIDRS` — loopback `127.0.0.1/32,::1/128` by default) and verifies it authoritatively against Perses `/api/v1/users/{actor}/permissions`.
+   - Enforces server-side tenant namespace scoping on `/proxy/*` (`internal/proxy`) when `WORKSPACE_ISOLATION_ENABLED=true` for non-admin callers and public `?share=<token>` embeds:
+     - **PromQL**: `prom-label-proxy` AST rewriting for `query` and `match[]`, plus response filtering for `/api/v1/alerts` and `/api/v1/rules`.
+     - **LogsQL**: strips client-supplied `extra_filters*` / `extra_label*`, injects server-enforced `extra_filters` and query filters, and streams `/select/logsql/tail` over SSE.
+     - **Traces**: balanced-syntax TraceQL rewriting, multi-namespace Jaeger `/api/services` & `/api/traces` fan-out, and span-level `FilterTraceResponseByNamespaces` stripping foreign spans, unused processes, and foreign NDJSON chunks on `KindTraceByID`.
 
-2. **Nginx → Stock Perses (`v0.55.1`, `:8080`)**
-   - Perses runs **unmodified** (`persesdev/perses:v0.55.1`) for clean upstream upgrades.
+2. **Go BFF → Stock Perses (`v0.55.1+`, `:8080`)**
+   - Perses runs **unmodified** (`persesdev/perses`) for clean upstream upgrades.
    - Handles authentication (native + OIDC/OAuth2), `GlobalRole` RBAC, dashboards, projects, and datasource HTTP proxying.
-   - `disable_sign_up: true` prevents self-registration; `guest_permissions` grants authenticated OIDC users default Viewer read access.
+   - `disable_sign_up: true` prevents self-registration.
 
-3. **Perses → `vmauth` (`:8427`) → VictoriaLogs (`:9428`)**
+3. **Perses → `vmauth` (`:8427`) → VictoriaLogs (`:9428`) / VictoriaMetrics (`:8428`)**
    - Perses queries VictoriaLogs through `vmauth` using a provisioned `GlobalSecret` (`vmauth-perses-secret`) for `perses-readonly`.
-   - `vmauth` explicitly denies `/delete.*`, `/internal/.*`, and `/insert.*` on query paths.
-   - `NetworkPolicy` (`victorialogs-ingress-lockdown`) restricts direct ingress on VictoriaLogs `:9428` to `vlcollector`, `k8s-event-exporter`, `vmauth`, `victoria-metrics`/`victoriaMetrics`, and (when enabled) `victorialogs-archive`.
-
-4. **Collection, Retention & Alerting**
-   - `vlcollector` collects Kubernetes pod stdout/stderr plus host `/var/log/kern.log`, `/var/log/syslog`, `/var/log/auth.log`, `/var/log/secure` (and optional `collector.k8sAudit`).
-   - `victoriaLogs.retentionPeriod` defaults to `90d` (with optional S3 / Object-Lock WORM archiving via `victoriaLogs.archive.enabled`).
-   - `vmalert` + `Alertmanager` evaluate ISO 27001 pipeline/security rules (`LogIngestionStopped`, `VictoriaLogsDown`, `PersesBackendDown`, `ClockDriftHigh`, `HostRootDiskHighUsage`) 24/7.
+   - In OSS mode (`vmauth.enterpriseEnabled: false`), `vmauth` acts as a shared-credential auth/denylist proxy (`/delete.*`, `/internal/.*`, `/insert.*` denied); multi-tenant isolation is enforced by the Go BFF (`observabilityUi.workspaceIsolation.enabled: true`).
+   - `NetworkPolicy` (`backend-networkpolicies.yaml`) locks down ingress to Perses, VictoriaMetrics, VictoriaLogs, VictoriaTraces, Jaeger, and `vmauth`. Direct `oauth2-proxy` -> `vmauth` ingress is gated on `vmauth.enterpriseEnabled: true`.
 
 ---
 
@@ -59,24 +71,20 @@ Request and data flow:
 1. **Keep it vendor-neutral & license-safe:**
    - Only Apache 2.0 / MIT compatible dependencies.
    - Never hardcode company names, internal IPs, or proprietary domains in `ui/`, `helm/perses-observability/`, or docs.
-   - Keep Kubernetes-specific features (such as `observabilityUi.workspaceIsolation`) optional so standalone Docker / bare-host deployments continue to work.
+   - Keep Kubernetes-specific features (`observabilityUi.workspaceIsolation.enabled`) optional (`false` by default) so standalone Docker / bare-host deployments continue to work.
 
-2. **Keep `ui/nginx.conf` and Helm Nginx ConfigMaps in sync:**
-   - Whenever you change routing, `log_format perses_audit`, or `njs` directives in `ui/nginx.conf`, apply the exact same change to `helm/perses-observability/templates/observability-ui-nginx-configmap.yaml`.
-   - Note that Helm mounts `default.conf` from the ConfigMap, while `load_module modules/ngx_http_js_module.so;` and `/etc/nginx/njs/audit.js` live inside the `observability-ui` container image (`ui/Dockerfile`). Rebuild the image whenever `ui/njs/` or `ui/Dockerfile` changes.
+2. **Feature-boundary & theme discipline (`ui/src/`):**
+   - Keep feature modules under `ui/src/features/<feature>/` isolated; shared code belongs in `ui/src/lib/` or `ui/src/components/ui/`.
+   - Use MUI / `theme/appTheme.ts` palette tokens — no hardcoded hex colors in feature modules.
 
 3. **Perses `HTTPProxy` + `GlobalSecret`:**
-   - Stock Perses `v0.55.1` strips inline `Authorization` headers from `HTTPProxy.spec.headers` and logs `"This is not allowed and will be ignored. Use Secret object to set Authorization header."`
+   - Stock Perses `v0.55.1` strips inline `Authorization` headers from `HTTPProxy.spec.headers`.
    - Always configure datasource auth via a Perses `GlobalSecret` (`basicAuth`, `bearerToken`, etc.) referenced by `"secret": "<secret-name>"` in `HTTPProxy.spec`.
 
 4. **Helm Template Nil-Safety & Upgrades:**
    - Guard new nested `values.yaml` keys with nil-safe checks (e.g., `{{- if and .Values.feature .Values.feature.enabled }}`) so `helm upgrade --reuse-values` never panics on older releases.
-   - When upgrading a release after adding new top-level sections to `values.yaml`, use `helm upgrade --reset-then-reuse-values` so new defaults merge with existing `--set` overrides.
 
-5. **NetworkPolicy Pod Labels:**
-   - `vmauth` pods use `app.kubernetes.io/name: victoria-metrics-auth`. Do not confuse this with `victoria-metrics` / `victoriaMetrics`.
-
-6. **Pinned Versions & Secrets:**
+5. **Pinned Versions & Secrets:**
    - Never use `:latest` image tags in Helm `values.yaml` or `Dockerfile`.
    - Never commit plaintext production credentials; use `vmauth.existingSecret`, `persesAuth.existingSecret`, `oauth2Proxy.caSecretName`, and `victoriaLogs.archive.existingSecret`.
 
@@ -84,21 +92,22 @@ Request and data flow:
 
 ## 4. Local Validation Commands
 
-### UI Type-Check & Build
+### Go BFF Gateway (`ui/gateway`)
 ```bash
-cd ui
-npm install
-npm run build   # runs: tsc --noEmit && vite build
+cd ui/gateway
+go vet ./...
+go test -race ./...
+CGO_ENABLED=0 go build -o /tmp/bff ./cmd/bff
 ```
 
-### Nginx + `njs` Syntax Validation
+### Frontend UI (`ui`)
 ```bash
-docker run --rm --add-host perses.observability.svc.cluster.local:127.0.0.1 \
-  --entrypoint sh \
-  -v "$(pwd)/ui/nginx.conf:/etc/nginx/conf.d/default.conf:ro" \
-  -v "$(pwd)/ui/njs/audit.js:/etc/nginx/njs/audit.js:ro" \
-  nginxinc/nginx-unprivileged:1.27-alpine \
-  -c "cp /etc/nginx/nginx.conf /tmp/nginx.conf && sed -i '1i load_module modules/ngx_http_js_module.so;' /tmp/nginx.conf && nginx -t -c /tmp/nginx.conf"
+cd ui
+npm ci
+npm run typecheck
+npm run lint
+npm test
+npm run build
 ```
 
 ### Docker Image Build
@@ -112,11 +121,11 @@ helm lint ./helm/perses-observability
 
 # Render with optional features enabled to verify all conditional templates:
 helm template test-release ./helm/perses-observability \
+  --set security.allowInsecureDefaults=true \
   --set collector.k8sAudit.enabled=true \
   --set victoriaLogs.archive.enabled=true \
   --set victoriaLogs.archive.s3Bucket=audit-worm \
   --set oauth2Proxy.enabled=true \
-  --set oauth2Proxy.caSecretName=oidc-ca \
-  --set vmauth.existingSecret=custom-vmauth \
-  --set persesAuth.existingSecret=custom-perses-auth > /dev/null
+  --set observabilityUi.workspaceIsolation.enabled=true \
+  --set jaeger.enabled=true
 ```

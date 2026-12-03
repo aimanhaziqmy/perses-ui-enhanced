@@ -474,6 +474,10 @@ func ExtractCallerCredentials(r *http.Request, trustedProxy bool) (*CallerCreden
 		return &CallerCredentials{}, nil
 	}
 
+	authValues := r.Header.Values("Authorization")
+	if len(authValues) > 1 {
+		return nil, ErrConflictingCredentials
+	}
 	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 	hasBearer := len(authHeader) > 7 && strings.EqualFold(authHeader[:7], "Bearer ")
 	bearerToken := ""
@@ -485,15 +489,22 @@ func ExtractCallerCredentials(r *http.Request, trustedProxy bool) (*CallerCreden
 	}
 
 	var jwtPayloadCookie, jwtSigCookie, jwtRefreshCookie string
+	var payloadCount, sigCount, refreshCount int
 	for _, c := range r.Cookies() {
 		switch c.Name {
 		case "jwtPayload":
+			payloadCount++
 			jwtPayloadCookie = c.Value
 		case "jwtSignature":
+			sigCount++
 			jwtSigCookie = c.Value
 		case "jwtRefreshToken":
+			refreshCount++
 			jwtRefreshCookie = c.Value
 		}
+	}
+	if payloadCount > 1 || sigCount > 1 || refreshCount > 1 {
+		return nil, ErrConflictingCredentials
 	}
 	hasAuthCookie := jwtPayloadCookie != "" || jwtSigCookie != "" || jwtRefreshCookie != ""
 
@@ -514,34 +525,45 @@ func ExtractCallerCredentials(r *http.Request, trustedProxy bool) (*CallerCreden
 
 	if hasBearer {
 		actor, sub := parseJWTActorAndSub(bearerToken)
-		credHash := hashCredential("bearer", bearerToken, proxyUser)
+		if !isValidActorName(actor) {
+			return nil, ErrUnauthenticated
+		}
+		if proxyUser != "" && !strings.EqualFold(actor, proxyUser) && (sub == "" || !strings.EqualFold(sub, proxyUser)) {
+			return nil, ErrConflictingCredentials
+		}
+		credHash := hashCredential("bearer", bearerToken)
 		return &CallerCredentials{
 			Kind:           "bearer",
 			CandidateActor: actor,
 			CandidateSub:   sub,
 			BearerHeader:   "Bearer " + bearerToken,
-			ProxyUser:      proxyUser,
-			ProxyHeaderKey: proxyHeaderKey,
 			CredHash:       credHash,
 		}, nil
 	}
 
 	if hasAuthCookie {
 		actor, sub := parseJWTActorAndSub(jwtPayloadCookie)
+		if !isValidActorName(actor) {
+			return nil, ErrUnauthenticated
+		}
+		if proxyUser != "" && !strings.EqualFold(actor, proxyUser) && (sub == "" || !strings.EqualFold(sub, proxyUser)) {
+			return nil, ErrConflictingCredentials
+		}
 		rawCookie := r.Header.Get("Cookie")
-		credHash := hashCredential("cookie", jwtPayloadCookie+"."+jwtSigCookie, proxyUser)
+		credHash := hashCredential("cookie", jwtPayloadCookie+"."+jwtSigCookie)
 		return &CallerCredentials{
 			Kind:           "cookie",
 			CandidateActor: actor,
 			CandidateSub:   sub,
 			CookieHeader:   rawCookie,
-			ProxyUser:      proxyUser,
-			ProxyHeaderKey: proxyHeaderKey,
 			CredHash:       credHash,
 		}, nil
 	}
 
 	if proxyUser != "" {
+		if !isValidActorName(proxyUser) {
+			return nil, ErrUnauthenticated
+		}
 		credHash := hashCredential("proxy", proxyUser, proxyHeaderKey)
 		return &CallerCredentials{
 			Kind:           "trusted-proxy",
@@ -983,9 +1005,22 @@ func (c *Client) lookupUserSubjects(ctx context.Context, actor string, creds *Ca
 	return out
 }
 
+func isValidActorName(actor string) bool {
+	if actor == "" || actor == "." || actor == ".." {
+		return false
+	}
+	if strings.ContainsAny(actor, "/\\?#%\r\n\t\x00") || strings.Contains(actor, "..") {
+		return false
+	}
+	return true
+}
+
 func applyCallerCredentials(req *http.Request, creds *CallerCredentials) {
 	req.Header.Del("Authorization")
 	req.Header.Del("Cookie")
+	req.Header.Del("X-Forwarded-User")
+	req.Header.Del("X-Auth-Request-Preferred-Username")
+	req.Header.Del("X-Auth-Request-User")
 	if creds == nil {
 		return
 	}
@@ -994,9 +1029,10 @@ func applyCallerCredentials(req *http.Request, creds *CallerCredentials) {
 		req.Header.Set("Authorization", creds.BearerHeader)
 	case "cookie":
 		req.Header.Set("Cookie", creds.CookieHeader)
-	}
-	if creds.ProxyUser != "" && creds.ProxyHeaderKey != "" {
-		req.Header.Set(creds.ProxyHeaderKey, creds.ProxyUser)
+	case "trusted-proxy":
+		if creds.ProxyUser != "" && creds.ProxyHeaderKey != "" {
+			req.Header.Set(creds.ProxyHeaderKey, creds.ProxyUser)
+		}
 	}
 }
 

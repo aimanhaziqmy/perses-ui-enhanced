@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -54,11 +55,13 @@ var traceNamespaceAttrKeys = map[string]struct{}{
 
 // RewriteResult holds the rewritten target URI and optional form body for a scoped proxy request.
 type RewriteResult struct {
-	Path         string
-	RawQuery     string
-	Body         []byte
-	BodyModified bool
-	Kind         EndpointKind
+	Path             string
+	Subpath          string
+	RawQuery         string
+	Body             []byte
+	BodyModified     bool
+	Kind             EndpointKind
+	FanoutNamespaces []string
 }
 
 // EndpointKind classifies the matched /proxy/* subpath for request/response handling.
@@ -320,6 +323,8 @@ func RewriteScopedRequest(rawPath, rawQuery, method, contentType string, body []
 
 	nsList := normalizeNamespaceList(allowedNamespaces)
 
+	var fanoutNS []string
+
 	switch kind {
 	case KindLogs, KindLogsTail:
 		vlNsExpr := BuildLogsQLNamespaceFilterExpr(nsList)
@@ -394,9 +399,9 @@ func RewriteScopedRequest(rawPath, rawQuery, method, contentType string, body []
 	case KindTraceSearch:
 		switch {
 		case sub == "/api/traces":
-			rewriteJaegerV2Tags(params, nsList)
+			fanoutNS = rewriteJaegerV2Tags(params, nsList)
 		case sub == "/api/v3/traces":
-			rewriteJaegerV3Attributes(params, nsList)
+			fanoutNS = rewriteJaegerV3Attributes(params, nsList)
 		case sub == "/api/search":
 			if err := rewriteTempoSearch(params, nsList); err != nil {
 				return nil, err
@@ -414,8 +419,11 @@ func RewriteScopedRequest(rawPath, rawQuery, method, contentType string, body []
 
 	case KindTraceServices:
 		existing := params.Get("namespace")
-		if len(nsList) == 1 || !containsString(nsList, existing) {
+		if len(nsList) == 1 {
 			params.Set("namespace", nsList[0])
+		} else if !containsString(nsList, existing) {
+			params.Del("namespace")
+			fanoutNS = append([]string(nil), nsList...)
 		}
 	}
 
@@ -425,11 +433,13 @@ func RewriteScopedRequest(rawPath, rawQuery, method, contentType string, body []
 	}
 
 	return &RewriteResult{
-		Path:         rawPath,
-		RawQuery:     params.Encode(),
-		Body:         nextBody,
-		BodyModified: bodyModified,
-		Kind:         kind,
+		Path:             rawPath,
+		Subpath:          sub,
+		RawQuery:         params.Encode(),
+		Body:             nextBody,
+		BodyModified:     bodyModified,
+		Kind:             kind,
+		FanoutNamespaces: fanoutNS,
 	}, nil
 }
 
@@ -465,6 +475,12 @@ func (h *Handler) ServeScoped(w http.ResponseWriter, r *http.Request, allowedNam
 	// SSE Live Tail streaming path
 	if rewritten.Kind == KindLogsTail {
 		h.serveLiveTail(w, r, rewritten.Path, rewritten.RawQuery, rewritten.Body, useServiceAccount)
+		return
+	}
+
+	// Multi-namespace Jaeger fan-out path
+	if len(rewritten.FanoutNamespaces) > 1 {
+		h.serveMultiNamespaceTraceFanout(w, r, rewritten, nsList, useServiceAccount)
 		return
 	}
 
@@ -522,11 +538,12 @@ func (h *Handler) ServeScoped(w http.ResponseWriter, r *http.Request, allowedNam
 		copyFilteredJSONResponse(w, resp.Header, resp.StatusCode, filtered)
 
 	case KindTraceByID:
-		if !TraceResponseMatchesNamespaces(respBytes, nsList) {
+		filtered, ok := FilterTraceResponseByNamespaces(respBytes, nsList)
+		if !ok {
 			http.Error(w, "Forbidden: trace is outside allowed workspace namespaces", http.StatusForbidden)
 			return
 		}
-		copyFilteredJSONResponse(w, resp.Header, resp.StatusCode, respBytes)
+		copyFilteredJSONResponse(w, resp.Header, resp.StatusCode, filtered)
 	}
 }
 
@@ -1106,7 +1123,7 @@ func nsAllowed(ns string, allowedSet map[string]struct{}) bool {
 
 // --- Trace Query Rewriting (Jaeger v2, Jaeger v3, Tempo TraceQL) ---
 
-func rewriteJaegerV2Tags(params url.Values, nsList []string) {
+func rewriteJaegerV2Tags(params url.Values, nsList []string) []string {
 	tagMap := make(map[string]any)
 	if raw := params.Get("tags"); raw != "" {
 		var parsed map[string]any
@@ -1115,19 +1132,39 @@ func rewriteJaegerV2Tags(params url.Values, nsList []string) {
 		}
 	}
 	existing, _ := tagMap["k8s.namespace.name"].(string)
-	if len(nsList) == 1 || !containsString(nsList, existing) {
+	if len(nsList) == 1 {
 		tagMap["k8s.namespace.name"] = nsList[0]
+		encoded, _ := json.Marshal(tagMap)
+		params.Set("tags", string(encoded))
+		return nil
 	}
-	encoded, _ := json.Marshal(tagMap)
-	params.Set("tags", string(encoded))
+	if containsString(nsList, existing) {
+		encoded, _ := json.Marshal(tagMap)
+		params.Set("tags", string(encoded))
+		return nil
+	}
+	delete(tagMap, "k8s.namespace.name")
+	if len(tagMap) == 0 {
+		params.Del("tags")
+	} else {
+		encoded, _ := json.Marshal(tagMap)
+		params.Set("tags", string(encoded))
+	}
+	return append([]string(nil), nsList...)
 }
 
-func rewriteJaegerV3Attributes(params url.Values, nsList []string) {
+func rewriteJaegerV3Attributes(params url.Values, nsList []string) []string {
 	const key = "query.attributes[k8s.namespace.name]"
 	existing := params.Get(key)
-	if len(nsList) == 1 || !containsString(nsList, existing) {
+	if len(nsList) == 1 {
 		params.Set(key, nsList[0])
+		return nil
 	}
+	if containsString(nsList, existing) {
+		return nil
+	}
+	params.Del(key)
+	return append([]string(nil), nsList...)
 }
 
 func escapeTempoString(s string) string {
@@ -1566,7 +1603,211 @@ func InjectTraceQLNamespaceFilter(rawQ string, namespaces []string) string {
 	return out.String()
 }
 
-// --- Server-side Trace-by-ID Span Namespace Verification ---
+// --- Multi-Namespace Jaeger Fan-Out ---
+
+func (h *Handler) serveMultiNamespaceTraceFanout(w http.ResponseWriter, r *http.Request, rewritten *RewriteResult, nsList []string, useServiceAccount bool) {
+	baseParams, _ := url.ParseQuery(rewritten.RawQuery)
+
+	var (
+		anyOK        bool
+		lastStatus   int
+		lastHeader   http.Header
+		lastBody     []byte
+		serviceSet   = make(map[string]struct{})
+		jaegerTraces []json.RawMessage
+		seenTraceIDs = make(map[string]struct{})
+		v3ResSpans   []json.RawMessage
+		v3NDJSON     bytes.Buffer
+	)
+
+	for _, ns := range rewritten.FanoutNamespaces {
+		params := cloneURLValues(baseParams)
+		switch {
+		case rewritten.Kind == KindTraceServices:
+			params.Set("namespace", ns)
+		case rewritten.Kind == KindTraceSearch && rewritten.Subpath == "/api/traces":
+			tagMap := make(map[string]any)
+			if raw := params.Get("tags"); raw != "" {
+				var parsed map[string]any
+				if err := json.Unmarshal([]byte(raw), &parsed); err == nil && parsed != nil {
+					tagMap = parsed
+				}
+			}
+			tagMap["k8s.namespace.name"] = ns
+			encoded, _ := json.Marshal(tagMap)
+			params.Set("tags", string(encoded))
+		case rewritten.Kind == KindTraceSearch && rewritten.Subpath == "/api/v3/traces":
+			params.Set("query.attributes[k8s.namespace.name]", ns)
+		}
+
+		resp, err := h.doUpstreamRequest(r, rewritten.Path, params.Encode(), rewritten.Body, useServiceAccount, true)
+		if err != nil {
+			http.Error(w, "Bad Gateway", http.StatusBadGateway)
+			return
+		}
+		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, maxInspectResponseBytes+1))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			http.Error(w, "Bad Gateway", http.StatusBadGateway)
+			return
+		}
+		if len(respBytes) > maxInspectResponseBytes {
+			http.Error(w, "Upstream response too large to verify", http.StatusBadGateway)
+			return
+		}
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			lastStatus = resp.StatusCode
+			lastHeader = resp.Header
+			lastBody = respBytes
+			continue
+		}
+		anyOK = true
+		lastHeader = resp.Header
+
+		if rewritten.Kind == KindTraceServices {
+			if rewritten.Subpath == "/api/v3/services" {
+				var v3 struct {
+					Services []string `json:"services"`
+				}
+				if json.Unmarshal(respBytes, &v3) == nil {
+					for _, s := range v3.Services {
+						if s != "" {
+							serviceSet[s] = struct{}{}
+						}
+					}
+				}
+			} else {
+				var v1 struct {
+					Data []string `json:"data"`
+				}
+				if json.Unmarshal(respBytes, &v1) == nil {
+					for _, s := range v1.Data {
+						if s != "" {
+							serviceSet[s] = struct{}{}
+						}
+					}
+				}
+			}
+			continue
+		}
+
+		filtered, ok := FilterTraceResponseByNamespaces(respBytes, nsList)
+		if !ok {
+			continue
+		}
+
+		if rewritten.Subpath == "/api/traces" {
+			var doc struct {
+				Data []json.RawMessage `json:"data"`
+			}
+			if json.Unmarshal(filtered, &doc) == nil {
+				for _, trRaw := range doc.Data {
+					var meta struct {
+						TraceID string `json:"traceID"`
+					}
+					_ = json.Unmarshal(trRaw, &meta)
+					if meta.TraceID != "" {
+						if _, dup := seenTraceIDs[meta.TraceID]; dup {
+							continue
+						}
+						seenTraceIDs[meta.TraceID] = struct{}{}
+					}
+					jaegerTraces = append(jaegerTraces, trRaw)
+				}
+			}
+		} else if rewritten.Subpath == "/api/v3/traces" {
+			var single map[string]json.RawMessage
+			if json.Unmarshal(filtered, &single) == nil {
+				if resRaw, hasRes := single["result"]; hasRes {
+					var resObj struct {
+						ResourceSpans []json.RawMessage `json:"resourceSpans"`
+					}
+					if json.Unmarshal(resRaw, &resObj) == nil {
+						v3ResSpans = append(v3ResSpans, resObj.ResourceSpans...)
+					}
+				} else if rsRaw, hasRS := single["resourceSpans"]; hasRS {
+					var rsList []json.RawMessage
+					if json.Unmarshal(rsRaw, &rsList) == nil {
+						v3ResSpans = append(v3ResSpans, rsList...)
+					}
+				}
+			} else {
+				v3NDJSON.Write(filtered)
+				if !bytes.HasSuffix(filtered, []byte("\n")) {
+					v3NDJSON.WriteByte('\n')
+				}
+			}
+		}
+	}
+
+	if !anyOK {
+		if lastHeader != nil {
+			copyResponseHeaders(w.Header(), lastHeader)
+		}
+		if lastStatus == 0 {
+			lastStatus = http.StatusBadGateway
+		}
+		w.WriteHeader(lastStatus)
+		_, _ = w.Write(lastBody)
+		return
+	}
+
+	if rewritten.Kind == KindTraceServices {
+		services := make([]string, 0, len(serviceSet))
+		for s := range serviceSet {
+			services = append(services, s)
+		}
+		sort.Strings(services)
+		var out []byte
+		if rewritten.Subpath == "/api/v3/services" {
+			out, _ = json.Marshal(map[string]any{"services": services})
+		} else {
+			out, _ = json.Marshal(map[string]any{
+				"data":   services,
+				"total":  len(services),
+				"limit":  0,
+				"offset": 0,
+				"errors": nil,
+			})
+		}
+		copyFilteredJSONResponse(w, lastHeader, http.StatusOK, out)
+		return
+	}
+
+	if rewritten.Subpath == "/api/traces" {
+		if jaegerTraces == nil {
+			jaegerTraces = []json.RawMessage{}
+		}
+		out, _ := json.Marshal(map[string]any{"data": jaegerTraces})
+		copyFilteredJSONResponse(w, lastHeader, http.StatusOK, out)
+		return
+	}
+
+	if v3NDJSON.Len() > 0 && len(v3ResSpans) == 0 {
+		copyFilteredJSONResponse(w, lastHeader, http.StatusOK, v3NDJSON.Bytes())
+		return
+	}
+	if v3ResSpans == nil {
+		v3ResSpans = []json.RawMessage{}
+	}
+	out, _ := json.Marshal(map[string]any{
+		"result": map[string]any{"resourceSpans": v3ResSpans},
+	})
+	copyFilteredJSONResponse(w, lastHeader, http.StatusOK, out)
+}
+
+func cloneURLValues(in url.Values) url.Values {
+	out := make(url.Values, len(in))
+	for k, v := range in {
+		cp := make([]string, len(v))
+		copy(cp, v)
+		out[k] = cp
+	}
+	return out
+}
+
+// --- Server-side Trace-by-ID Span Namespace Verification & Filtering ---
 
 type jaegerTag struct {
 	Key   string `json:"key"`
@@ -1578,12 +1819,8 @@ type jaegerProcess struct {
 }
 
 type jaegerSpan struct {
-	Tags []jaegerTag `json:"tags"`
-}
-
-type jaegerTrace struct {
-	Spans     []jaegerSpan             `json:"spans"`
-	Processes map[string]jaegerProcess `json:"processes"`
+	ProcessID string      `json:"processID"`
+	Tags      []jaegerTag `json:"tags"`
 }
 
 type otlpAttrValue struct {
@@ -1599,94 +1836,311 @@ type otlpSpan struct {
 	Attributes []otlpAttr `json:"attributes"`
 }
 
-type otlpScopeSpans struct {
-	Spans []otlpSpan `json:"spans"`
-}
-
-type otlpResourceSpans struct {
-	Resource struct {
-		Attributes []otlpAttr `json:"attributes"`
-	} `json:"resource"`
-	ScopeSpans []otlpScopeSpans `json:"scopeSpans"`
-}
-
-type tracePayloadEnvelope struct {
-	Data          []jaegerTrace       `json:"data"`
-	Batches       []otlpResourceSpans `json:"batches"`
-	ResourceSpans []otlpResourceSpans `json:"resourceSpans"`
-	Trace         *struct {
-		ResourceSpans []otlpResourceSpans `json:"resourceSpans"`
-	} `json:"trace"`
-	Result *struct {
-		ResourceSpans []otlpResourceSpans `json:"resourceSpans"`
-	} `json:"result"`
-}
-
-// TraceResponseMatchesNamespaces inspects Jaeger v2, Tempo/OTLP JSON, and Jaeger v3 NDJSON trace payloads
-// and verifies that at least one span/resource carries an allowed k8s namespace attribute.
-// Fails closed (returns false) on empty namespaces, unparseable bodies, or traces lacking allowed namespaces.
+// TraceResponseMatchesNamespaces reports whether at least one span in the trace payload
+// belongs to allowedNamespaces after span-level filtering.
 func TraceResponseMatchesNamespaces(body []byte, allowedNamespaces []string) bool {
+	_, ok := FilterTraceResponseByNamespaces(body, allowedNamespaces)
+	return ok
+}
+
+// FilterTraceResponseByNamespaces strips foreign-namespace spans, unused Jaeger processes,
+// and foreign NDJSON chunks from Jaeger v1/v2, Tempo/OTLP JSON, and Jaeger v3 NDJSON payloads.
+// Returns (nil, false) when 0 spans remain, or on empty/unparseable payloads (fail-closed).
+func FilterTraceResponseByNamespaces(body []byte, allowedNamespaces []string) ([]byte, bool) {
 	allowedSet := buildAllowedSet(allowedNamespaces)
 	if len(allowedSet) == 0 || len(bytes.TrimSpace(body)) == 0 {
-		return false
+		return nil, false
 	}
 
-	var single tracePayloadEnvelope
+	var single map[string]json.RawMessage
 	if err := json.Unmarshal(body, &single); err == nil {
-		if envelopeMatchesNamespaces(&single, allowedSet) {
-			return true
+		filtered, kept := filterTraceEnvelopeMap(single, allowedSet)
+		if kept == 0 {
+			return nil, false
 		}
-		return false
+		out, mErr := json.Marshal(filtered)
+		if mErr != nil {
+			return nil, false
+		}
+		return out, true
 	}
 
 	// Fallback: Jaeger v3 NDJSON (newline-delimited chunks).
 	scanner := bufio.NewScanner(bytes.NewReader(body))
 	scanner.Buffer(make([]byte, 0, 64*1024), maxInspectResponseBytes)
-	matched := false
+	var outBuf bytes.Buffer
+	totalKept := 0
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {
 			continue
 		}
-		var chunk tracePayloadEnvelope
+		var chunk map[string]json.RawMessage
 		if err := json.Unmarshal(line, &chunk); err != nil {
 			continue
 		}
-		if envelopeMatchesNamespaces(&chunk, allowedSet) {
-			matched = true
-			break
+		filtered, kept := filterTraceEnvelopeMap(chunk, allowedSet)
+		if kept == 0 {
+			continue
 		}
+		encoded, mErr := json.Marshal(filtered)
+		if mErr != nil {
+			continue
+		}
+		outBuf.Write(encoded)
+		outBuf.WriteByte('\n')
+		totalKept += kept
 	}
-	return matched
+	if totalKept == 0 {
+		return nil, false
+	}
+	return outBuf.Bytes(), true
 }
 
-func envelopeMatchesNamespaces(env *tracePayloadEnvelope, allowedSet map[string]struct{}) bool {
-	if env == nil {
-		return false
+func filterTraceEnvelopeMap(env map[string]json.RawMessage, allowedSet map[string]struct{}) (map[string]json.RawMessage, int) {
+	if len(env) == 0 {
+		return nil, 0
 	}
-	for _, tr := range env.Data {
-		for _, proc := range tr.Processes {
-			if jaegerTagsMatch(proc.Tags, allowedSet) {
-				return true
+	out := make(map[string]json.RawMessage, len(env))
+	for k, v := range env {
+		out[k] = v
+	}
+	totalKept := 0
+
+	if dataRaw, ok := env["data"]; ok {
+		if filteredData, count := filterJaegerData(dataRaw, allowedSet); count > 0 {
+			out["data"] = filteredData
+			totalKept += count
+		} else {
+			out["data"] = json.RawMessage("[]")
+		}
+	}
+	if batchesRaw, ok := env["batches"]; ok {
+		if filteredBatches, count := filterOTLPResourceSpansRaw(batchesRaw, allowedSet); count > 0 {
+			out["batches"] = filteredBatches
+			totalKept += count
+		} else {
+			out["batches"] = json.RawMessage("[]")
+		}
+	}
+	if rsRaw, ok := env["resourceSpans"]; ok {
+		if filteredRS, count := filterOTLPResourceSpansRaw(rsRaw, allowedSet); count > 0 {
+			out["resourceSpans"] = filteredRS
+			totalKept += count
+		} else {
+			out["resourceSpans"] = json.RawMessage("[]")
+		}
+	}
+	if traceRaw, ok := env["trace"]; ok {
+		var traceObj map[string]json.RawMessage
+		if json.Unmarshal(traceRaw, &traceObj) == nil && traceObj != nil {
+			if rsRaw, hasRS := traceObj["resourceSpans"]; hasRS {
+				if filteredRS, count := filterOTLPResourceSpansRaw(rsRaw, allowedSet); count > 0 {
+					traceObj["resourceSpans"] = filteredRS
+					if encoded, err := json.Marshal(traceObj); err == nil {
+						out["trace"] = encoded
+						totalKept += count
+					}
+				} else {
+					traceObj["resourceSpans"] = json.RawMessage("[]")
+					if encoded, err := json.Marshal(traceObj); err == nil {
+						out["trace"] = encoded
+					}
+				}
 			}
 		}
-		for _, sp := range tr.Spans {
-			if jaegerTagsMatch(sp.Tags, allowedSet) {
-				return true
+	}
+	if resultRaw, ok := env["result"]; ok {
+		var resObj map[string]json.RawMessage
+		if json.Unmarshal(resultRaw, &resObj) == nil && resObj != nil {
+			if rsRaw, hasRS := resObj["resourceSpans"]; hasRS {
+				if filteredRS, count := filterOTLPResourceSpansRaw(rsRaw, allowedSet); count > 0 {
+					resObj["resourceSpans"] = filteredRS
+					if encoded, err := json.Marshal(resObj); err == nil {
+						out["result"] = encoded
+						totalKept += count
+					}
+				} else {
+					resObj["resourceSpans"] = json.RawMessage("[]")
+					if encoded, err := json.Marshal(resObj); err == nil {
+						out["result"] = encoded
+					}
+				}
 			}
 		}
 	}
-	if otlpResourceSpansMatch(env.Batches, allowedSet) {
-		return true
+
+	return out, totalKept
+}
+
+func filterJaegerData(dataRaw json.RawMessage, allowedSet map[string]struct{}) (json.RawMessage, int) {
+	var traces []map[string]json.RawMessage
+	if err := json.Unmarshal(dataRaw, &traces); err != nil {
+		return nil, 0
 	}
-	if otlpResourceSpansMatch(env.ResourceSpans, allowedSet) {
-		return true
+
+	keptTraces := make([]map[string]json.RawMessage, 0, len(traces))
+	totalSpans := 0
+
+	for _, tr := range traces {
+		var procRawMap map[string]json.RawMessage
+		if pRaw, ok := tr["processes"]; ok {
+			_ = json.Unmarshal(pRaw, &procRawMap)
+		}
+		procTags := make(map[string][]jaegerTag, len(procRawMap))
+		for pid, pVal := range procRawMap {
+			var p jaegerProcess
+			if json.Unmarshal(pVal, &p) == nil {
+				procTags[pid] = p.Tags
+			}
+		}
+
+		var spans []json.RawMessage
+		if sRaw, ok := tr["spans"]; ok {
+			_ = json.Unmarshal(sRaw, &spans)
+		}
+
+		keptSpans := make([]json.RawMessage, 0, len(spans))
+		usedProcs := make(map[string]struct{})
+
+		for _, spRaw := range spans {
+			var sp jaegerSpan
+			if err := json.Unmarshal(spRaw, &sp); err != nil {
+				continue
+			}
+			allowed := false
+			if jaegerTagsHaveNamespaceKey(sp.Tags) {
+				allowed = jaegerTagsMatch(sp.Tags, allowedSet)
+			} else if pTags, ok := procTags[sp.ProcessID]; ok {
+				allowed = jaegerTagsMatch(pTags, allowedSet)
+			}
+			if allowed {
+				keptSpans = append(keptSpans, spRaw)
+				if sp.ProcessID != "" {
+					usedProcs[sp.ProcessID] = struct{}{}
+				}
+			}
+		}
+
+		if len(keptSpans) == 0 {
+			continue
+		}
+		totalSpans += len(keptSpans)
+
+		nextProcs := make(map[string]json.RawMessage, len(usedProcs))
+		for pid := range usedProcs {
+			if pVal, ok := procRawMap[pid]; ok {
+				nextProcs[pid] = pVal
+			}
+		}
+
+		spansJSON, err := json.Marshal(keptSpans)
+		if err != nil {
+			continue
+		}
+		procsJSON, err := json.Marshal(nextProcs)
+		if err != nil {
+			continue
+		}
+		tr["spans"] = spansJSON
+		tr["processes"] = procsJSON
+		keptTraces = append(keptTraces, tr)
 	}
-	if env.Trace != nil && otlpResourceSpansMatch(env.Trace.ResourceSpans, allowedSet) {
-		return true
+
+	if totalSpans == 0 {
+		return nil, 0
 	}
-	if env.Result != nil && otlpResourceSpansMatch(env.Result.ResourceSpans, allowedSet) {
-		return true
+	encoded, err := json.Marshal(keptTraces)
+	if err != nil {
+		return nil, 0
+	}
+	return encoded, totalSpans
+}
+
+func filterOTLPResourceSpansRaw(listRaw json.RawMessage, allowedSet map[string]struct{}) (json.RawMessage, int) {
+	var rsList []map[string]json.RawMessage
+	if err := json.Unmarshal(listRaw, &rsList); err != nil {
+		return nil, 0
+	}
+
+	keptRS := make([]map[string]json.RawMessage, 0, len(rsList))
+	totalSpans := 0
+
+	for _, rs := range rsList {
+		var resMeta struct {
+			Attributes []otlpAttr `json:"attributes"`
+		}
+		if rRaw, ok := rs["resource"]; ok {
+			_ = json.Unmarshal(rRaw, &resMeta)
+		}
+		resHasNS := otlpAttrsHaveNamespaceKey(resMeta.Attributes)
+		resMatches := otlpAttrsMatch(resMeta.Attributes, allowedSet)
+
+		var scopeSpans []map[string]json.RawMessage
+		if ssRaw, ok := rs["scopeSpans"]; ok {
+			_ = json.Unmarshal(ssRaw, &scopeSpans)
+		}
+
+		keptSS := make([]map[string]json.RawMessage, 0, len(scopeSpans))
+		for _, ss := range scopeSpans {
+			var spans []json.RawMessage
+			if spRaw, ok := ss["spans"]; ok {
+				_ = json.Unmarshal(spRaw, &spans)
+			}
+			keptSpans := make([]json.RawMessage, 0, len(spans))
+			for _, spRaw := range spans {
+				var sp otlpSpan
+				if err := json.Unmarshal(spRaw, &sp); err != nil {
+					continue
+				}
+				allowed := false
+				if otlpAttrsHaveNamespaceKey(sp.Attributes) {
+					allowed = otlpAttrsMatch(sp.Attributes, allowedSet)
+				} else if resHasNS {
+					allowed = resMatches
+				}
+				if allowed {
+					keptSpans = append(keptSpans, spRaw)
+				}
+			}
+			if len(keptSpans) == 0 {
+				continue
+			}
+			totalSpans += len(keptSpans)
+			encodedSpans, err := json.Marshal(keptSpans)
+			if err != nil {
+				continue
+			}
+			ss["spans"] = encodedSpans
+			keptSS = append(keptSS, ss)
+		}
+
+		if len(keptSS) == 0 {
+			continue
+		}
+		encodedSS, err := json.Marshal(keptSS)
+		if err != nil {
+			continue
+		}
+		rs["scopeSpans"] = encodedSS
+		keptRS = append(keptRS, rs)
+	}
+
+	if totalSpans == 0 {
+		return nil, 0
+	}
+	encoded, err := json.Marshal(keptRS)
+	if err != nil {
+		return nil, 0
+	}
+	return encoded, totalSpans
+}
+
+func jaegerTagsHaveNamespaceKey(tags []jaegerTag) bool {
+	for _, t := range tags {
+		if _, ok := traceNamespaceAttrKeys[t.Key]; ok {
+			return true
+		}
 	}
 	return false
 }
@@ -1703,17 +2157,10 @@ func jaegerTagsMatch(tags []jaegerTag, allowedSet map[string]struct{}) bool {
 	return false
 }
 
-func otlpResourceSpansMatch(list []otlpResourceSpans, allowedSet map[string]struct{}) bool {
-	for _, rs := range list {
-		if otlpAttrsMatch(rs.Resource.Attributes, allowedSet) {
+func otlpAttrsHaveNamespaceKey(attrs []otlpAttr) bool {
+	for _, a := range attrs {
+		if _, ok := traceNamespaceAttrKeys[a.Key]; ok {
 			return true
-		}
-		for _, ss := range rs.ScopeSpans {
-			for _, sp := range ss.Spans {
-				if otlpAttrsMatch(sp.Attributes, allowedSet) {
-					return true
-				}
-			}
 		}
 	}
 	return false

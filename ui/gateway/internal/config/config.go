@@ -15,7 +15,7 @@ const (
 	DefaultListenAddr            = ":8080"
 	DefaultStaticDir             = "/usr/share/nginx/html"
 	DefaultPersesUpstream        = "http://perses:8080"
-	DefaultTrustedProxyCIDRs     = "127.0.0.1/32,::1/128,10.42.0.0/16"
+	DefaultTrustedProxyCIDRs     = "127.0.0.1/32,::1/128"
 	DefaultWorkspaceAPIPath      = "/api/v1/namespaces"
 	DefaultWorkspaceSyncInterval = 30 * time.Second
 	DefaultSharesSecretName      = "perses-ui-public-shares"

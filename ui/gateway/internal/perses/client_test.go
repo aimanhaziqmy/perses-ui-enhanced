@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -246,5 +247,116 @@ func TestClientAuthDisabledMode(t *testing.T) {
 	}
 	if !id.Authenticated || id.AuthEnabled || !id.IsSiteAdmin {
 		t.Errorf("unexpected auth-disabled identity: %+v", id)
+	}
+}
+
+func TestVerifyCallerAdversarialImpersonationAndElevation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/config":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"security": map[string]any{"enable_auth": true},
+			})
+		case "/api/v1/users/alice/permissions":
+			// Alice is a non-admin viewer; if any proxy header leaked, reject to catch BFF bugs.
+			if r.Header.Get("X-Forwarded-User") != "" || r.Header.Get("X-Auth-Request-User") != "" {
+				http.Error(w, "unexpected proxy header leaked alongside bearer/cookie", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"team-a": []map[string]any{
+					{"scopes": []string{"Dashboard"}, "actions": []string{"read"}},
+				},
+			})
+		case "/api/v1/users/admin/permissions":
+			// Only allow if caller actually proved admin identity via trusted-proxy-only or valid admin token.
+			auth := r.Header.Get("Authorization")
+			if auth == "Bearer "+makeTestJWT(map[string]any{"usr": "alice"}) {
+				http.Error(w, "cannot query admin permissions with alice token", http.StatusForbidden)
+				return
+			}
+			if strings.Contains(r.Header.Get("Cookie"), "alice-sig") {
+				http.Error(w, "signature mismatch for admin", http.StatusUnauthorized)
+				return
+			}
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		case "/api/v1/users/alice":
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		case "/api/v1/globalrolebindings":
+			// Even if a stale/rogue GlobalRoleBinding lists alice under "admin" role,
+			// IsSiteAdmin MUST come solely from /permissions (*:*), never from GlobalRoleBinding.
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"metadata": map[string]any{"name": "rb-viewer"},
+					"spec": map[string]any{
+						"role":     "viewer",
+						"subjects": []map[string]any{{"kind": "User", "name": "alice"}},
+					},
+				},
+			})
+		case "/api/v1/globalvariables/role_view_permissions_config":
+			http.NotFound(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	client := NewClient(Options{UpstreamURL: u, HTTPClient: srv.Client()})
+	ctx := context.Background()
+
+	// 1. Untrusted caller spoofing X-Forwarded-User: admin must fail unauthenticated.
+	spoofReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	spoofReq.Header.Set("X-Forwarded-User", "admin")
+	if _, err := client.VerifyCaller(ctx, spoofReq, false); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("untrusted X-Forwarded-User=admin: got %v, want ErrUnauthenticated", err)
+	}
+
+	// 2. Non-admin alice with valid cookie + spoofed X-Forwarded-User: admin (untrusted proxy)
+	// must stay alice (non-admin) and must not forward X-Forwarded-User upstream.
+	aliceCookieSpoof := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	aliceCookieSpoof.AddCookie(&http.Cookie{Name: "jwtPayload", Value: makeTestJWT(map[string]any{"usr": "alice"})})
+	aliceCookieSpoof.AddCookie(&http.Cookie{Name: "jwtSignature", Value: "alice-sig"})
+	aliceCookieSpoof.Header.Set("X-Forwarded-User", "admin")
+	id, err := client.VerifyCaller(ctx, aliceCookieSpoof, false)
+	if err != nil {
+		t.Fatalf("aliceCookieSpoof failed: %v", err)
+	}
+	if id.IsSiteAdmin || id.Username != "alice" {
+		t.Fatalf("expected non-admin alice, got %+v", id)
+	}
+
+	// 3. Conflicting cookie (alice) + trusted-proxy header (admin) must be rejected with ErrConflictingCredentials.
+	conflictProxyReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	conflictProxyReq.AddCookie(&http.Cookie{Name: "jwtPayload", Value: makeTestJWT(map[string]any{"usr": "alice"})})
+	conflictProxyReq.AddCookie(&http.Cookie{Name: "jwtSignature", Value: "alice-sig"})
+	conflictProxyReq.Header.Set("X-Forwarded-User", "admin")
+	if _, err := client.VerifyCaller(ctx, conflictProxyReq, true); !errors.Is(err, ErrConflictingCredentials) {
+		t.Fatalf("conflicting cookie + trusted proxy user: got %v, want ErrConflictingCredentials", err)
+	}
+
+	// 4. Duplicate jwtPayload cookies (cookie smuggling) must be rejected with ErrConflictingCredentials.
+	dupCookieReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	dupCookieReq.AddCookie(&http.Cookie{Name: "jwtPayload", Value: makeTestJWT(map[string]any{"usr": "alice"})})
+	dupCookieReq.AddCookie(&http.Cookie{Name: "jwtPayload", Value: makeTestJWT(map[string]any{"usr": "admin"})})
+	dupCookieReq.AddCookie(&http.Cookie{Name: "jwtSignature", Value: "alice-sig"})
+	if _, err := client.VerifyCaller(ctx, dupCookieReq, false); !errors.Is(err, ErrConflictingCredentials) {
+		t.Fatalf("duplicate jwtPayload cookies: got %v, want ErrConflictingCredentials", err)
+	}
+
+	// 5. Alice's jwtSignature paired with tampered jwtPayload claiming "admin" must be rejected by upstream.
+	tamperedPayloadReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	tamperedPayloadReq.AddCookie(&http.Cookie{Name: "jwtPayload", Value: makeTestJWT(map[string]any{"usr": "admin"})})
+	tamperedPayloadReq.AddCookie(&http.Cookie{Name: "jwtSignature", Value: "alice-sig"})
+	if _, err := client.VerifyCaller(ctx, tamperedPayloadReq, false); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("tampered jwtPayload claiming admin: got %v, want ErrUnauthenticated", err)
+	}
+
+	// 6. Path-traversal actor name in JWT must be rejected.
+	traversalReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	traversalReq.Header.Set("Authorization", "Bearer "+makeTestJWT(map[string]any{"usr": "../admin"}))
+	if _, err := client.VerifyCaller(ctx, traversalReq, false); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("path traversal actor: got %v, want ErrUnauthenticated", err)
 	}
 }

@@ -107,7 +107,9 @@ eventExporter:
 vmauth:
   enabled: true
   # Commercial license required: VictoriaMetrics Enterprise license is required when enterpriseEnabled is true.
-  # OSS victoriametrics/vmauth ignores src_headers and extra_filters and must keep enterpriseEnabled: false.
+  # In OSS mode (enterpriseEnabled: false), victoriametrics/vmauth ignores src_headers and extra_filters and acts
+  # only as a shared-credential auth/denylist proxy; multi-tenant isolation is enforced by the Go BFF
+  # (observabilityUi.workspaceIsolation.enabled: true). Must keep enterpriseEnabled: false unless licensed.
   enterpriseEnabled: false
   image:
     repository: victoriametrics/vmauth
@@ -407,7 +409,7 @@ observabilityUi:
   replicaCount: 1
   image:
     repository: ghcr.io/observability/observability-ui
-    tag: "v1.0.0"
+    tag: "v1.3.0"
     pullPolicy: IfNotPresent
   service:
     type: ClusterIP
@@ -451,7 +453,8 @@ observabilityUi:
     gatewayName: external
     gatewayNamespace: gateway-system
     tlsSecretName: perses-ui-tls
-  # Optional Kubernetes workspace/namespace discovery & query pre-filtering (false for Docker/bare-host)
+  # Kubernetes workspace/namespace discovery & server-side query scoping.
+  # Keep false for single-tenant / Docker / bare-host deployments; set true for multi-tenant Kubernetes isolation.
   workspaceIsolation:
     enabled: false
     syncIntervalSeconds: 30

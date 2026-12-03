@@ -495,19 +495,33 @@ func TestRewriteJaegerSearchOverridesForeignNamespace(t *testing.T) {
 		t.Fatalf("tags = %v", tags)
 	}
 
-	// Multi-namespace: a requested namespace inside the allowed set is kept, a foreign one is replaced.
-	for _, tc := range []struct{ requested, want string }{{"team-b", "team-b"}, {"victim", "team-a"}} {
-		res, err = RewriteScopedRequest(jaeger, url.Values{"tags": {`{"k8s.namespace.name":"` + tc.requested + `"}`}}.Encode(), http.MethodGet, "", nil, []string{"team-a", "team-b"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		tags = nil
-		if err := json.Unmarshal([]byte(parseQ(t, res.RawQuery).Get("tags")), &tags); err != nil {
-			t.Fatal(err)
-		}
-		if tags["k8s.namespace.name"] != tc.want {
-			t.Errorf("requested %q: got %v, want %q", tc.requested, tags["k8s.namespace.name"], tc.want)
-		}
+	// Multi-namespace: a requested namespace inside the allowed set is kept (no fanout),
+	// while a foreign or omitted namespace triggers fanout across all allowed namespaces (never dropping to nsList[0]).
+	res, err = RewriteScopedRequest(jaeger, url.Values{"tags": {`{"k8s.namespace.name":"team-b"}`}}.Encode(), http.MethodGet, "", nil, []string{"team-a", "team-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags = nil
+	if err := json.Unmarshal([]byte(parseQ(t, res.RawQuery).Get("tags")), &tags); err != nil {
+		t.Fatal(err)
+	}
+	if tags["k8s.namespace.name"] != "team-b" || len(res.FanoutNamespaces) != 0 {
+		t.Errorf("requested team-b: tags=%v fanout=%v", tags, res.FanoutNamespaces)
+	}
+
+	res, err = RewriteScopedRequest(jaeger, url.Values{"tags": {`{"k8s.namespace.name":"victim","http.method":"GET"}`}}.Encode(), http.MethodGet, "", nil, []string{"team-a", "team-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags = nil
+	if err := json.Unmarshal([]byte(parseQ(t, res.RawQuery).Get("tags")), &tags); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasNS := tags["k8s.namespace.name"]; hasNS || tags["http.method"] != "GET" {
+		t.Errorf("foreign namespace should be stripped for fanout, got tags=%v", tags)
+	}
+	if len(res.FanoutNamespaces) != 2 || res.FanoutNamespaces[0] != "team-a" || res.FanoutNamespaces[1] != "team-b" {
+		t.Errorf("expected FanoutNamespaces=[team-a team-b], got %v", res.FanoutNamespaces)
 	}
 }
 
@@ -527,15 +541,35 @@ func TestRewriteJaegerV3AndServicesOverrideNamespace(t *testing.T) {
 	if got := parseQ(t, res.RawQuery).Get("namespace"); got != "team-a" {
 		t.Fatalf("services namespace = %q", got)
 	}
+
+	// Multi-namespace must fanout across all allowed namespaces instead of dropping to nsList[0].
+	res, err = RewriteScopedRequest("/proxy/globaldatasources/vt/api/v3/traces", url.Values{"query.attributes[k8s.namespace.name]": {"victim"}}.Encode(), http.MethodGet, "", nil, []string{"team-a", "team-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parseQ(t, res.RawQuery).Get("query.attributes[k8s.namespace.name]"); got != "" {
+		t.Fatalf("expected foreign v3 attribute stripped, got %q", got)
+	}
+	if len(res.FanoutNamespaces) != 2 {
+		t.Fatalf("expected 2 fanout namespaces, got %v", res.FanoutNamespaces)
+	}
+
+	res, err = RewriteScopedRequest("/proxy/globaldatasources/vt/api/services", "", http.MethodGet, "", nil, []string{"team-a", "team-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parseQ(t, res.RawQuery).Get("namespace"); got != "" || len(res.FanoutNamespaces) != 2 {
+		t.Fatalf("expected services fanout across [team-a team-b], got ns=%q fanout=%v", got, res.FanoutNamespaces)
+	}
 }
 
 func TestTraceResponseMatchesNamespaces(t *testing.T) {
-	jaeger := `{"data":[{"traceID":"1","spans":[{"tags":[]}],"processes":{"p1":{"tags":[{"key":"k8s.namespace.name","type":"string","value":"team-a"}]}}}]}`
-	spanLevel := `{"data":[{"traceID":"1","spans":[{"tags":[{"key":"namespace","value":"team-a"}]}],"processes":{}}]}`
-	tempo := `{"batches":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"team-a"}}]},"scopeSpans":[]}]}`
-	otlpSpan := `{"resourceSpans":[{"resource":{"attributes":[]},"scopeSpans":[{"spans":[{"attributes":[{"key":"kubernetes.namespace_name","value":{"stringValue":"team-a"}}]}]}]}]}`
-	wrapped := `{"result":{"resourceSpans":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"team-a"}}]}}]}}`
-	foreignLine := `{"result":{"resourceSpans":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"victim"}}]}}]}}`
+	jaeger := `{"data":[{"traceID":"1","spans":[{"spanID":"s1","processID":"p1","tags":[]}],"processes":{"p1":{"tags":[{"key":"k8s.namespace.name","type":"string","value":"team-a"}]}}}]}`
+	spanLevel := `{"data":[{"traceID":"1","spans":[{"spanID":"s1","tags":[{"key":"namespace","value":"team-a"}]}],"processes":{}}]}`
+	tempo := `{"batches":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"team-a"}}]},"scopeSpans":[{"spans":[{"spanId":"s1"}]}]}]}`
+	otlpSpan := `{"resourceSpans":[{"resource":{"attributes":[]},"scopeSpans":[{"spans":[{"spanId":"s1","attributes":[{"key":"kubernetes.namespace_name","value":{"stringValue":"team-a"}}]}]}]}]}`
+	wrapped := `{"result":{"resourceSpans":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"team-a"}}]},"scopeSpans":[{"spans":[{"spanId":"s1"}]}]}]}}`
+	foreignLine := `{"result":{"resourceSpans":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"victim"}}]},"scopeSpans":[{"spans":[{"spanId":"s-victim"}]}]}]}}`
 
 	matching := map[string]string{
 		"jaeger process tag": jaeger,
@@ -558,6 +592,7 @@ func TestTraceResponseMatchesNamespaces(t *testing.T) {
 		"empty body":          "",
 		"garbage":             "not json",
 		"no data":             `{"data":[]}`,
+		"zero spans":          `{"batches":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"team-a"}}]},"scopeSpans":[]}]}`,
 		"only foreign ndjson": foreignLine + "\n" + foreignLine + "\n",
 		"non-string value":    `{"data":[{"spans":[{"tags":[{"key":"namespace","value":42}]}],"processes":{}}]}`,
 		"foreign tempo":       strings.ReplaceAll(tempo, "team-a", "victim"),
@@ -573,6 +608,56 @@ func TestTraceResponseMatchesNamespaces(t *testing.T) {
 	}
 	if TraceResponseMatchesNamespaces([]byte(jaeger), []string{workspace.NoWorkspaceSentinel}) {
 		t.Error("the sentinel must never match")
+	}
+}
+
+func TestFilterTraceResponseByNamespacesStripsForeignSpansAndProcesses(t *testing.T) {
+	// 1. Mixed Jaeger trace: s1 belongs to team-a (p1), s2 belongs to victim (p2), s3 overrides process p1 with foreign tag.
+	mixedJaeger := `{
+		"data": [{
+			"traceID": "trace-mixed-1",
+			"spans": [
+				{"spanID": "s1-team-a", "processID": "p1", "operationName": "GET /ok", "tags": []},
+				{"spanID": "s2-victim", "processID": "p2", "operationName": "GET /secret", "tags": []},
+				{"spanID": "s3-foreign-tag", "processID": "p1", "operationName": "GET /override", "tags": [{"key": "k8s.namespace.name", "value": "victim"}]}
+			],
+			"processes": {
+				"p1": {"serviceName": "svc-a", "tags": [{"key": "k8s.namespace.name", "value": "team-a"}]},
+				"p2": {"serviceName": "svc-victim", "tags": [{"key": "k8s.namespace.name", "value": "victim"}]}
+			}
+		}]
+	}`
+	filtered, ok := FilterTraceResponseByNamespaces([]byte(mixedJaeger), []string{"team-a"})
+	if !ok {
+		t.Fatal("expected mixed Jaeger trace to keep team-a span")
+	}
+	gotStr := string(filtered)
+	if !strings.Contains(gotStr, "s1-team-a") || !strings.Contains(gotStr, "GET /ok") {
+		t.Fatalf("expected s1-team-a preserved, got %s", gotStr)
+	}
+	if strings.Contains(gotStr, "s2-victim") || strings.Contains(gotStr, "s3-foreign-tag") || strings.Contains(gotStr, "svc-victim") || strings.Contains(gotStr, `"p2"`) {
+		t.Fatalf("foreign spans or unused processes leaked: %s", gotStr)
+	}
+
+	// 2. Mixed NDJSON: foreign line must be stripped completely.
+	foreignLine := `{"result":{"resourceSpans":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"victim"}}]},"scopeSpans":[{"spans":[{"spanId":"s-victim","name":"secret-op"}]}]}]}}`
+	allowedLine := `{"result":{"resourceSpans":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"team-a"}}]},"scopeSpans":[{"spans":[{"spanId":"s-allowed","name":"ok-op"}]}]}]}}`
+	ndjsonFiltered, ok := FilterTraceResponseByNamespaces([]byte(foreignLine+"\n"+allowedLine+"\n"), []string{"team-a"})
+	if !ok {
+		t.Fatal("expected NDJSON allowed line kept")
+	}
+	if strings.Contains(string(ndjsonFiltered), "s-victim") || !strings.Contains(string(ndjsonFiltered), "s-allowed") {
+		t.Fatalf("NDJSON filtering failed: %s", ndjsonFiltered)
+	}
+
+	// 3. Mixed OTLP resourceSpans: foreign span removed, allowed span kept with fields intact.
+	mixedOTLP := `{"resourceSpans":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"team-a"}}]},"scopeSpans":[{"spans":[{"spanId":"s-ok","name":"ok"},{"spanId":"s-bad","name":"bad","attributes":[{"key":"namespace","value":{"stringValue":"victim"}}]}]}]}]}`
+	otlpFiltered, ok := FilterTraceResponseByNamespaces([]byte(mixedOTLP), []string{"team-a"})
+	if !ok {
+		t.Fatal("expected OTLP allowed span kept")
+	}
+	if strings.Contains(string(otlpFiltered), "s-bad") || !strings.Contains(string(otlpFiltered), "s-ok") {
+		t.Fatalf("OTLP filtering failed: %s", otlpFiltered)
 	}
 }
 
@@ -752,8 +837,8 @@ func TestServeScopedFiltersAlertsFromUpstream(t *testing.T) {
 }
 
 func TestServeScopedTraceByIDVerifiesNamespaceServerSide(t *testing.T) {
-	const own = `{"data":[{"traceID":"abc","spans":[],"processes":{"p1":{"tags":[{"key":"k8s.namespace.name","value":"team-a"}]}}}]}`
-	const foreign = `{"data":[{"traceID":"abc","spans":[],"processes":{"p1":{"tags":[{"key":"k8s.namespace.name","value":"victim"}]}}}]}`
+	const own = `{"data":[{"traceID":"abc","spans":[{"spanID":"s1","processID":"p1","tags":[]}],"processes":{"p1":{"tags":[{"key":"k8s.namespace.name","value":"team-a"}]}}}]}`
+	const foreign = `{"data":[{"traceID":"abc","spans":[{"spanID":"s1","processID":"p1","tags":[]}],"processes":{"p1":{"tags":[{"key":"k8s.namespace.name","value":"victim"}]}}}]}`
 
 	for _, tc := range []struct {
 		name     string
@@ -980,5 +1065,106 @@ func TestAdversarialTraceQLSyntaxAndPromQLGroupLeftAreScopedOrBlocked(t *testing
 	pq := parseQ(t, strings.SplitN(got.uri, "?", 2)[1]).Get("query")
 	if !strings.Contains(pq, `namespace=~"team-a"`) && !strings.Contains(pq, `namespace="team-a"`) {
 		t.Fatalf("PromQL query missing namespace scope: %s", pq)
+	}
+}
+
+func TestServeScopedMultiNamespaceJaegerFanoutAndMixedTraceByID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/proxy/globaldatasources/vt/api/services":
+			ns := r.URL.Query().Get("namespace")
+			switch ns {
+			case "team-a":
+				_, _ = w.Write([]byte(`{"data":["shared-gw","svc-a"]}`))
+			case "team-b":
+				_, _ = w.Write([]byte(`{"data":["shared-gw","svc-b"]}`))
+			default:
+				http.Error(w, "unexpected namespace: "+ns, http.StatusBadRequest)
+			}
+		case "/proxy/globaldatasources/vt/api/v3/services":
+			ns := r.URL.Query().Get("namespace")
+			switch ns {
+			case "team-a":
+				_, _ = w.Write([]byte(`{"services":["v3-a"]}`))
+			case "team-b":
+				_, _ = w.Write([]byte(`{"services":["v3-b"]}`))
+			default:
+				http.Error(w, "unexpected namespace: "+ns, http.StatusBadRequest)
+			}
+		case "/proxy/globaldatasources/vt/api/traces":
+			var tags map[string]string
+			_ = json.Unmarshal([]byte(r.URL.Query().Get("tags")), &tags)
+			switch tags["k8s.namespace.name"] {
+			case "team-a":
+				_, _ = w.Write([]byte(`{"data":[{"traceID":"t1","spans":[{"spanID":"s1","processID":"p1","tags":[]}],"processes":{"p1":{"tags":[{"key":"k8s.namespace.name","value":"team-a"}]}}}]}`))
+			case "team-b":
+				_, _ = w.Write([]byte(`{"data":[{"traceID":"t2","spans":[{"spanID":"s2","processID":"p1","tags":[]}],"processes":{"p1":{"tags":[{"key":"k8s.namespace.name","value":"team-b"}]}}}]}`))
+			default:
+				http.Error(w, "unexpected tags: "+r.URL.Query().Get("tags"), http.StatusBadRequest)
+			}
+		case "/proxy/globaldatasources/vt/api/traces/mixed-trace":
+			_, _ = w.Write([]byte(`{"data":[{"traceID":"mixed-trace","spans":[{"spanID":"s-a","processID":"p1","tags":[]},{"spanID":"s-victim","processID":"p2","tags":[]}],"processes":{"p1":{"tags":[{"key":"k8s.namespace.name","value":"team-a"}]},"p2":{"tags":[{"key":"k8s.namespace.name","value":"victim"}]}}}]}`))
+		case "/proxy/globaldatasources/vt/api/traces/foreign-only":
+			_, _ = w.Write([]byte(`{"data":[{"traceID":"foreign-only","spans":[{"spanID":"s-victim","processID":"p2","tags":[]}],"processes":{"p2":{"tags":[{"key":"k8s.namespace.name","value":"victim"}]}}}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	h := NewHandler(Options{UpstreamURL: u, HTTPClient: srv.Client()})
+
+	// 1. Multi-namespace /api/services fans out to both team-a and team-b and merges.
+	svcReq := httptest.NewRequest(http.MethodGet, "/proxy/globaldatasources/vt/api/services", nil)
+	svcRec := httptest.NewRecorder()
+	h.ServeScoped(svcRec, svcReq, []string{"team-a", "team-b"}, false)
+	if svcRec.Code != http.StatusOK {
+		t.Fatalf("services fanout status=%d body=%s", svcRec.Code, svcRec.Body.String())
+	}
+	var svcResp struct {
+		Data []string `json:"data"`
+	}
+	if err := json.Unmarshal(svcRec.Body.Bytes(), &svcResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(svcResp.Data) != 3 || svcResp.Data[0] != "shared-gw" || svcResp.Data[1] != "svc-a" || svcResp.Data[2] != "svc-b" {
+		t.Fatalf("merged services = %v", svcResp.Data)
+	}
+
+	// 2. Multi-namespace /api/v3/services fans out to both team-a and team-b.
+	v3SvcReq := httptest.NewRequest(http.MethodGet, "/proxy/globaldatasources/vt/api/v3/services", nil)
+	v3SvcRec := httptest.NewRecorder()
+	h.ServeScoped(v3SvcRec, v3SvcReq, []string{"team-a", "team-b"}, false)
+	if v3SvcRec.Code != http.StatusOK || !strings.Contains(v3SvcRec.Body.String(), "v3-a") || !strings.Contains(v3SvcRec.Body.String(), "v3-b") {
+		t.Fatalf("v3 services fanout failed: %d %s", v3SvcRec.Code, v3SvcRec.Body.String())
+	}
+
+	// 3. Multi-namespace /api/traces fans out to both team-a and team-b and merges traces.
+	trReq := httptest.NewRequest(http.MethodGet, "/proxy/globaldatasources/vt/api/traces", nil)
+	trRec := httptest.NewRecorder()
+	h.ServeScoped(trRec, trReq, []string{"team-a", "team-b"}, false)
+	if trRec.Code != http.StatusOK || !strings.Contains(trRec.Body.String(), `"t1"`) || !strings.Contains(trRec.Body.String(), `"t2"`) {
+		t.Fatalf("traces fanout failed: %d %s", trRec.Code, trRec.Body.String())
+	}
+
+	// 4. KindTraceByID on mixed trace strips victim span & process, returning only team-a.
+	mixedReq := httptest.NewRequest(http.MethodGet, "/proxy/globaldatasources/vt/api/traces/mixed-trace", nil)
+	mixedRec := httptest.NewRecorder()
+	h.ServeScoped(mixedRec, mixedReq, []string{"team-a"}, false)
+	if mixedRec.Code != http.StatusOK {
+		t.Fatalf("mixed trace status=%d body=%s", mixedRec.Code, mixedRec.Body.String())
+	}
+	if strings.Contains(mixedRec.Body.String(), "s-victim") || strings.Contains(mixedRec.Body.String(), "victim") || !strings.Contains(mixedRec.Body.String(), "s-a") {
+		t.Fatalf("mixed trace leaked foreign span/process: %s", mixedRec.Body.String())
+	}
+
+	// 5. KindTraceByID on foreign-only trace fails closed with 403 Forbidden.
+	forReq := httptest.NewRequest(http.MethodGet, "/proxy/globaldatasources/vt/api/traces/foreign-only", nil)
+	forRec := httptest.NewRecorder()
+	h.ServeScoped(forRec, forReq, []string{"team-a"}, false)
+	if forRec.Code != http.StatusForbidden {
+		t.Fatalf("foreign-only trace status=%d, want 403", forRec.Code)
 	}
 }

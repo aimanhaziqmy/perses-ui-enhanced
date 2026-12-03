@@ -30,11 +30,13 @@ const (
 	secretDataKey      = "shares.json"
 	defaultSATokenPath = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 	defaultSACAPath    = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+	DefaultReloadTTL   = 5 * time.Second
 )
 
 var (
 	ErrShareNotFound          = errors.New("share not found")
 	ErrShareExpired           = errors.New("share token expired")
+	ErrShareConflict          = errors.New("share store conflict: modified concurrently")
 	ErrInvalidShareInput      = errors.New("invalid share input")
 	ErrInvalidShareNamespaces = errors.New("allowedNamespaces must be explicit non-empty namespaces without wildcards when workspace isolation is enabled")
 )
@@ -114,11 +116,13 @@ type Backend interface {
 type Store struct {
 	backend          Backend
 	isolationEnabled bool
+	reloadTTL        time.Duration
 	now              func() time.Time
 
-	mu      sync.RWMutex
-	records []ShareRecord
-	loaded  bool
+	mu       sync.RWMutex
+	records  []ShareRecord
+	loaded   bool
+	loadedAt time.Time
 }
 
 // NewStore creates a Store backed by the provided persistence Backend.
@@ -126,6 +130,7 @@ func NewStore(backend Backend, isolationEnabled bool) *Store {
 	return &Store{
 		backend:          backend,
 		isolationEnabled: isolationEnabled,
+		reloadTTL:        DefaultReloadTTL,
 		now:              time.Now,
 	}
 }
@@ -184,18 +189,21 @@ func (s *Store) Load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	now := s.now()
 	s.mu.Lock()
 	s.records = recs
 	s.loaded = true
+	s.loadedAt = now
 	s.mu.Unlock()
 	return nil
 }
 
 func (s *Store) ensureLoaded(ctx context.Context) error {
+	now := s.now()
 	s.mu.RLock()
-	loaded := s.loaded
+	fresh := s.loaded && (s.reloadTTL <= 0 || now.Before(s.loadedAt.Add(s.reloadTTL)))
 	s.mu.RUnlock()
-	if loaded {
+	if fresh {
 		return nil
 	}
 	return s.Load(ctx)
@@ -264,14 +272,13 @@ func (s *Store) Create(ctx context.Context, input CreateInput) (ShareView, strin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if !s.loaded {
-		existing, loadErr := s.backend.Load(ctx)
-		if loadErr != nil {
-			return ShareView{}, "", loadErr
-		}
-		s.records = existing
-		s.loaded = true
+	existing, loadErr := s.backend.Load(ctx)
+	if loadErr != nil {
+		return ShareView{}, "", loadErr
 	}
+	s.records = existing
+	s.loaded = true
+	s.loadedAt = s.now()
 
 	next := make([]ShareRecord, len(s.records)+1)
 	copy(next, s.records)
@@ -281,6 +288,7 @@ func (s *Store) Create(ctx context.Context, input CreateInput) (ShareView, strin
 		return ShareView{}, "", err
 	}
 	s.records = next
+	s.loadedAt = s.now()
 	return rec.ToView(), plaintextToken, nil
 }
 
@@ -294,14 +302,13 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if !s.loaded {
-		existing, loadErr := s.backend.Load(ctx)
-		if loadErr != nil {
-			return loadErr
-		}
-		s.records = existing
-		s.loaded = true
+	existing, loadErr := s.backend.Load(ctx)
+	if loadErr != nil {
+		return loadErr
 	}
+	s.records = existing
+	s.loaded = true
+	s.loadedAt = s.now()
 
 	idx := -1
 	for i, r := range s.records {
@@ -322,6 +329,7 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	s.records = next
+	s.loadedAt = s.now()
 	return nil
 }
 
@@ -409,16 +417,12 @@ func IsAllowedShareAPIPath(method, rawPath string, share *ShareRecord) bool {
 		return false
 	}
 
-	// Global read-only datasources & variables (never secrets, users, roles, or rolebindings)
-	if rawPath == "/api/v1/globaldatasources" || rawPath == "/api/v1/globalvariables" {
+	// Global read-only datasources and public site branding only (never arbitrary globalvariables, secrets, users, or roles)
+	if rawPath == "/api/v1/globaldatasources" || rawPath == "/api/v1/globalvariables/site_branding_config" {
 		return true
 	}
 	if strings.HasPrefix(rawPath, "/api/v1/globaldatasources/") {
 		name := strings.TrimPrefix(rawPath, "/api/v1/globaldatasources/")
-		return name != "" && !strings.Contains(name, "/")
-	}
-	if strings.HasPrefix(rawPath, "/api/v1/globalvariables/") {
-		name := strings.TrimPrefix(rawPath, "/api/v1/globalvariables/")
 		return name != "" && !strings.Contains(name, "/")
 	}
 
@@ -506,6 +510,9 @@ type K8sSecretBackend struct {
 	token      string
 	tokenFile  string
 	client     *http.Client
+
+	mu              sync.Mutex
+	resourceVersion string
 }
 
 type k8sSecret struct {
@@ -517,8 +524,9 @@ type k8sSecret struct {
 }
 
 type k8sSecretMeta struct {
-	Name      string `json:"name"`
-	Namespace string `json:"namespace,omitempty"`
+	Name            string `json:"name"`
+	Namespace       string `json:"namespace,omitempty"`
+	ResourceVersion string `json:"resourceVersion,omitempty"`
 }
 
 // NewK8sSecretBackend creates a Kubernetes Secret persistence backend.
@@ -640,6 +648,9 @@ func (k *K8sSecretBackend) Load(ctx context.Context) ([]ShareRecord, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
+		k.mu.Lock()
+		k.resourceVersion = ""
+		k.mu.Unlock()
 		return nil, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -651,6 +662,9 @@ func (k *K8sSecretBackend) Load(ctx context.Context) ([]ShareRecord, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&sec); err != nil {
 		return nil, fmt.Errorf("decode k8s shares secret: %w", err)
 	}
+	k.mu.Lock()
+	k.resourceVersion = sec.Metadata.ResourceVersion
+	k.mu.Unlock()
 
 	b64, ok := sec.Data[secretDataKey]
 	if !ok || strings.TrimSpace(b64) == "" {
@@ -677,11 +691,21 @@ func (k *K8sSecretBackend) Save(ctx context.Context, records []ShareRecord) erro
 	}
 	encoded := base64.StdEncoding.EncodeToString(raw)
 
-	patchBody, err := json.Marshal(map[string]any{
+	k.mu.Lock()
+	rv := k.resourceVersion
+	k.mu.Unlock()
+
+	patchPayload := map[string]any{
 		"data": map[string]string{
 			secretDataKey: encoded,
 		},
-	})
+	}
+	if rv != "" {
+		patchPayload["metadata"] = map[string]string{
+			"resourceVersion": rv,
+		}
+	}
+	patchBody, err := json.Marshal(patchPayload)
 	if err != nil {
 		return err
 	}
@@ -703,7 +727,18 @@ func (k *K8sSecretBackend) Save(ctx context.Context, records []ShareRecord) erro
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		var updated k8sSecret
+		if decErr := json.NewDecoder(resp.Body).Decode(&updated); decErr == nil && updated.Metadata.ResourceVersion != "" {
+			k.mu.Lock()
+			k.resourceVersion = updated.Metadata.ResourceVersion
+			k.mu.Unlock()
+		}
 		return nil
+	}
+
+	if resp.StatusCode == http.StatusConflict {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("%w: %s", ErrShareConflict, strings.TrimSpace(string(msg)))
 	}
 
 	if resp.StatusCode == http.StatusNotFound {
@@ -739,7 +774,17 @@ func (k *K8sSecretBackend) Save(ctx context.Context, records []ShareRecord) erro
 		}
 		defer cResp.Body.Close()
 		if cResp.StatusCode >= 200 && cResp.StatusCode < 300 {
+			var created k8sSecret
+			if decErr := json.NewDecoder(cResp.Body).Decode(&created); decErr == nil && created.Metadata.ResourceVersion != "" {
+				k.mu.Lock()
+				k.resourceVersion = created.Metadata.ResourceVersion
+				k.mu.Unlock()
+			}
 			return nil
+		}
+		if cResp.StatusCode == http.StatusConflict {
+			cMsg, _ := io.ReadAll(io.LimitReader(cResp.Body, 4096))
+			return fmt.Errorf("%w: %s", ErrShareConflict, strings.TrimSpace(string(cMsg)))
 		}
 		cMsg, _ := io.ReadAll(io.LimitReader(cResp.Body, 4096))
 		return fmt.Errorf("k8s create shares secret returned %d: %s", cResp.StatusCode, strings.TrimSpace(string(cMsg)))

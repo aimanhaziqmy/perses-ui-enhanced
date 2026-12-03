@@ -184,7 +184,7 @@ spec:
               app.kubernetes.io/name: victoriaMetrics
               app.kubernetes.io/instance: {{ .Release.Name }}
         {{- end }}
-        {{- if .Values.oauth2Proxy.enabled }}
+        {{- if and .Values.oauth2Proxy .Values.oauth2Proxy.enabled .Values.vmauth.enterpriseEnabled }}
         - podSelector:
             matchLabels:
               app: oauth2-proxy

@@ -29,7 +29,7 @@ const (
 	defaultSACAPath    = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 )
 
-// Member represents a workspace member entry in OtterScale Workspace CRDs.
+// Member represents a workspace member entry in Workspace CRDs.
 type Member struct {
 	Name           string `json:"name,omitempty"`
 	Role           string `json:"role,omitempty"`
@@ -51,13 +51,13 @@ type ItemMetadata struct {
 	Annotations     map[string]string `json:"annotations,omitempty"`
 }
 
-// ItemSpec holds OtterScale Workspace spec fields.
+// ItemSpec holds Workspace CRD spec fields.
 type ItemSpec struct {
 	Namespace string   `json:"namespace,omitempty"`
 	Members   []Member `json:"members,omitempty"`
 }
 
-// ItemStatus holds OtterScale Workspace status fields.
+// ItemStatus holds Workspace CRD status fields.
 type ItemStatus struct {
 	NamespaceRef *NamespaceRef `json:"namespaceRef,omitempty"`
 }
@@ -565,31 +565,9 @@ func sleepWithContext(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func normalizeIdentity(val string) string {
-	var b strings.Builder
-	b.Grow(len(val))
-	for _, r := range strings.ToLower(val) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
-func isIdenticalTokenNameMatch(memberName, rawUserLower string) bool {
-	if rawUserLower == "" || memberName == "" {
-		return false
-	}
-	tokens := strings.Fields(strings.ToLower(memberName))
-	if len(tokens) == 0 {
-		return false
-	}
-	for _, tok := range tokens {
-		if tok != rawUserLower {
-			return false
-		}
-	}
-	return true
+var allowedUserLabelKeys = map[string]struct{}{
+	"perses.dev/user":        {},
+	"observability.io/user":  {},
 }
 
 func extractNamespace(item WorkspaceItem) string {
@@ -618,34 +596,23 @@ func extractNamespace(item WorkspaceItem) string {
 	return strings.TrimSpace(item.Metadata.Name)
 }
 
-// ResolveUserWorkspaces resolves all workspaces matching username or subject aliases,
-// preserving exact parity with audit.js and workspace.ts matching rules.
+// ResolveUserWorkspaces resolves all workspaces matching username or subject aliases
+// using exact case-insensitive identity matching.
 func ResolveUserWorkspaces(items []WorkspaceItem, username string, subjects []string) []UserWorkspaceScope {
 	rawUserLower := strings.ToLower(strings.TrimSpace(username))
-	normUser := normalizeIdentity(username)
 
-	subSet := make(map[string]struct{}, len(subjects))
-	subLowers := make([]string, 0, len(subjects))
-	normSet := make(map[string]struct{}, len(subjects)+1)
-
-	if normUser != "" {
-		normSet[normUser] = struct{}{}
+	subSet := make(map[string]struct{}, len(subjects)+1)
+	if rawUserLower != "" {
+		subSet[rawUserLower] = struct{}{}
 	}
 	for _, rawSub := range subjects {
-		sTrim := strings.TrimSpace(rawSub)
-		sLow := strings.ToLower(sTrim)
+		sLow := strings.ToLower(strings.TrimSpace(rawSub))
 		if sLow != "" {
-			if _, ok := subSet[sLow]; !ok {
-				subSet[sLow] = struct{}{}
-				subLowers = append(subLowers, sLow)
-			}
-		}
-		if sNorm := normalizeIdentity(sTrim); sNorm != "" {
-			normSet[sNorm] = struct{}{}
+			subSet[sLow] = struct{}{}
 		}
 	}
 
-	if normUser == "" && len(subLowers) == 0 {
+	if len(subSet) == 0 {
 		return nil
 	}
 
@@ -660,21 +627,15 @@ func ResolveUserWorkspaces(items []WorkspaceItem, username string, subjects []st
 
 		hasLabelMatch := false
 		for lk, lv := range item.Metadata.Labels {
-			if lv != "true" {
+			if _, allowedKey := allowedUserLabelKeys[strings.ToLower(strings.TrimSpace(lk))]; !allowedKey {
 				continue
 			}
-			lowerK := strings.ToLower(lk)
-			if rawUserLower != "" && strings.HasSuffix(lowerK, "/"+rawUserLower) {
+			valLower := strings.ToLower(strings.TrimSpace(lv))
+			if valLower == "" {
+				continue
+			}
+			if _, ok := subSet[valLower]; ok {
 				hasLabelMatch = true
-				break
-			}
-			for _, sl := range subLowers {
-				if strings.HasSuffix(lowerK, "/"+sl) {
-					hasLabelMatch = true
-					break
-				}
-			}
-			if hasLabelMatch {
 				break
 			}
 		}
@@ -687,7 +648,6 @@ func ResolveUserWorkspaces(items []WorkspaceItem, username string, subjects []st
 			}
 			mSub := strings.ToLower(strings.TrimSpace(m.Subject))
 			mNameLower := strings.ToLower(strings.TrimSpace(m.Name))
-			mNorm := normalizeIdentity(m.Name)
 
 			if mSub != "" {
 				if _, ok := subSet[mSub]; ok {
@@ -695,25 +655,11 @@ func ResolveUserWorkspaces(items []WorkspaceItem, username string, subjects []st
 					break
 				}
 			}
-			if rawUserLower != "" && (mSub == rawUserLower || mNameLower == rawUserLower) {
-				matchedMember = m
-				break
-			}
 			if mNameLower != "" {
 				if _, ok := subSet[mNameLower]; ok {
 					matchedMember = m
 					break
 				}
-			}
-			if mNorm != "" {
-				if _, ok := normSet[mNorm]; ok {
-					matchedMember = m
-					break
-				}
-			}
-			if isIdenticalTokenNameMatch(m.Name, rawUserLower) {
-				matchedMember = m
-				break
 			}
 		}
 

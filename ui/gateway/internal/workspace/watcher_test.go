@@ -11,17 +11,17 @@ import (
 	"time"
 )
 
-func TestResolveUserWorkspacesParity(t *testing.T) {
+func TestResolveUserWorkspacesExactMatching(t *testing.T) {
 	items := []WorkspaceItem{
 		{
 			Metadata: ItemMetadata{
 				Name:   "ws-alpha",
-				Labels: map[string]string{"user.otterscale.io/bob": "true", "otterscale.io/namespace": "ns-label-fallback"},
+				Labels: map[string]string{"perses.dev/user": "bob", "evil.example.com/mallory": "true"},
 			},
 			Spec: ItemSpec{
 				Namespace: "team-alpha",
 				Members: []Member{
-					{Name: "alice", Role: "editor", Subject: "uuid-alice-123"},
+					{Name: "Alice", Role: "editor", Subject: "uuid-alice-123"},
 					{Name: "sa-bot", Role: "admin", ServiceAccount: true, Subject: "eve"},
 				},
 			},
@@ -29,7 +29,7 @@ func TestResolveUserWorkspacesParity(t *testing.T) {
 		{
 			Metadata: ItemMetadata{
 				Name:   "ws-beta",
-				Labels: map[string]string{"user.otterscale.io/uuid-charlie": "true"},
+				Labels: map[string]string{"observability.io/user": "uuid-charlie"},
 			},
 			Status: ItemStatus{
 				NamespaceRef: &NamespaceRef{Name: "team-beta"},
@@ -51,25 +51,32 @@ func TestResolveUserWorkspacesParity(t *testing.T) {
 
 	w := NewStaticWatcher(true, items)
 
-	// Alice matches via spec.members name
+	// Alice matches via exact case-insensitive spec.members name
 	if got := w.ResolveAllowedNamespaces("alice", nil); !reflect.DeepEqual(got, []string{"team-alpha"}) {
 		t.Errorf("alice namespaces = %v, want [team-alpha]", got)
 	}
-	// Bob matches via OtterScale label
-	if got := w.ResolveAllowedNamespaces("bob", nil); !reflect.DeepEqual(got, []string{"team-alpha"}) {
+	// Bob matches via explicit perses.dev/user label
+	if got := w.ResolveAllowedNamespaces("BOB", nil); !reflect.DeepEqual(got, []string{"team-alpha"}) {
 		t.Errorf("bob namespaces = %v, want [team-alpha]", got)
 	}
-	// Charlie matches via UUID subject label and status.namespaceRef.name
-	if got := w.ResolveAllowedNamespaces("charlie", []string{"uuid-charlie"}); !reflect.DeepEqual(got, []string{"team-beta"}) {
+	// Charlie matches via explicit observability.io/user label on subject and status.namespaceRef.name
+	if got := w.ResolveAllowedNamespaces("charlie", []string{"UUID-Charlie"}); !reflect.DeepEqual(got, []string{"team-beta"}) {
 		t.Errorf("charlie namespaces = %v, want [team-beta]", got)
 	}
-	// Normalized alnum identity matching (johndoe matches John.Doe) + */namespace label
-	if got := w.ResolveAllowedNamespaces("johndoe", nil); !reflect.DeepEqual(got, []string{"team-gamma"}) {
-		t.Errorf("johndoe namespaces = %v, want [team-gamma]", got)
+	// Exact member match for John.Doe succeeds, but fuzzy johndoe MUST NOT match
+	if got := w.ResolveAllowedNamespaces("john.doe", nil); !reflect.DeepEqual(got, []string{"team-gamma"}) {
+		t.Errorf("john.doe namespaces = %v, want [team-gamma]", got)
 	}
-	// Identical repeated token matching ("dan dan" matches "dan")
-	if got := w.ResolveAllowedNamespaces("dan", nil); !reflect.DeepEqual(got, []string{"team-gamma"}) {
-		t.Errorf("dan namespaces = %v, want [team-gamma]", got)
+	if got := w.ResolveAllowedNamespaces("johndoe", nil); !reflect.DeepEqual(got, []string{NoWorkspaceSentinel}) {
+		t.Errorf("fuzzy johndoe must not match John.Doe, got %v", got)
+	}
+	// Repeated token ("dan dan" vs "dan") MUST NOT match
+	if got := w.ResolveAllowedNamespaces("dan", nil); !reflect.DeepEqual(got, []string{NoWorkspaceSentinel}) {
+		t.Errorf("dan must not match 'dan dan', got %v", got)
+	}
+	// Arbitrary <anything>/<user>: "true" label wildcard MUST NOT match
+	if got := w.ResolveAllowedNamespaces("mallory", nil); !reflect.DeepEqual(got, []string{NoWorkspaceSentinel}) {
+		t.Errorf("arbitrary prefix label must not match mallory, got %v", got)
 	}
 	// ServiceAccount member must be ignored -> eve gets sentinel
 	if got := w.ResolveAllowedNamespaces("eve", []string{"eve"}); !reflect.DeepEqual(got, []string{NoWorkspaceSentinel}) {
@@ -98,7 +105,7 @@ func TestWatcherListWatch410RelistAndTransientErrors(t *testing.T) {
 				// Stream ADDED + BOOKMARK + ERROR 410 Gone
 				w.Header().Set("Content-Type", "application/json")
 				flusher := w.(http.Flusher)
-				_, _ = w.Write([]byte(`{"type":"ADDED","object":{"metadata":{"name":"ws-2","resourceVersion":"11","labels":{"user.otterscale.io/alice":"true"}},"spec":{"namespace":"team-b"}}}` + "\n"))
+				_, _ = w.Write([]byte(`{"type":"ADDED","object":{"metadata":{"name":"ws-2","resourceVersion":"11","labels":{"perses.dev/user":"alice"}},"spec":{"namespace":"team-b"}}}` + "\n"))
 				flusher.Flush()
 				_, _ = w.Write([]byte(`{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"12"}}}` + "\n"))
 				flusher.Flush()
@@ -124,7 +131,7 @@ func TestWatcherListWatch410RelistAndTransientErrors(t *testing.T) {
 			resp.Metadata.ResourceVersion = "10"
 			resp.Items = []WorkspaceItem{
 				{
-					Metadata: ItemMetadata{Name: "ws-1", Labels: map[string]string{"user.otterscale.io/alice": "true"}},
+					Metadata: ItemMetadata{Name: "ws-1", Labels: map[string]string{"perses.dev/user": "alice"}},
 					Spec:     ItemSpec{Namespace: "team-a"},
 				},
 			}
@@ -132,11 +139,11 @@ func TestWatcherListWatch410RelistAndTransientErrors(t *testing.T) {
 			resp.Metadata.ResourceVersion = "20"
 			resp.Items = []WorkspaceItem{
 				{
-					Metadata: ItemMetadata{Name: "ws-1", Labels: map[string]string{"user.otterscale.io/alice": "true"}},
+					Metadata: ItemMetadata{Name: "ws-1", Labels: map[string]string{"perses.dev/user": "alice"}},
 					Spec:     ItemSpec{Namespace: "team-a"},
 				},
 				{
-					Metadata: ItemMetadata{Name: "ws-2", Labels: map[string]string{"user.otterscale.io/alice": "true"}},
+					Metadata: ItemMetadata{Name: "ws-2", Labels: map[string]string{"perses.dev/user": "alice"}},
 					Spec:     ItemSpec{Namespace: "team-b"},
 				},
 			}

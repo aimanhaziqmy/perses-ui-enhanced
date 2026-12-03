@@ -108,6 +108,7 @@ func TestStoreSHA256HashingExpiryWildcardRejectionAndFileBackend(t *testing.T) {
 func TestK8sSecretBackendCreateAndPatch(t *testing.T) {
 	var mu sync.Mutex
 	var storedSecret *k8sSecret
+	var rvCounter int
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer sa-k8s-tok" {
@@ -131,20 +132,31 @@ func TestK8sSecretBackendCreateAndPatch(t *testing.T) {
 				return
 			}
 			var patch struct {
+				Metadata struct {
+					ResourceVersion string `json:"resourceVersion"`
+				} `json:"metadata"`
 				Data map[string]string `json:"data"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&patch)
+			if patch.Metadata.ResourceVersion != "" && patch.Metadata.ResourceVersion != storedSecret.Metadata.ResourceVersion {
+				http.Error(w, "the object has been modified", http.StatusConflict)
+				return
+			}
 			if storedSecret.Data == nil {
 				storedSecret.Data = make(map[string]string)
 			}
 			for k, v := range patch.Data {
 				storedSecret.Data[k] = v
 			}
+			rvCounter++
+			storedSecret.Metadata.ResourceVersion = string(rune('0' + rvCounter))
 			_ = json.NewEncoder(w).Encode(storedSecret)
 
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/observability/secrets":
 			var created k8sSecret
 			_ = json.NewDecoder(r.Body).Decode(&created)
+			rvCounter++
+			created.Metadata.ResourceVersion = string(rune('0' + rvCounter))
 			storedSecret = &created
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(storedSecret)
@@ -199,6 +211,70 @@ func TestK8sSecretBackendCreateAndPatch(t *testing.T) {
 	if _, err := reloaded.Resolve(context.Background(), tok1); err != nil {
 		t.Fatalf("Resolve tok1 from K8s Secret failed: %v", err)
 	}
+
+	// Simulate stale resourceVersion on concurrent writer -> must return ErrShareConflict
+	staleBackend, err := NewK8sSecretBackend(K8sSecretOptions{
+		BaseURL:    srv.URL,
+		Namespace:  "observability",
+		SecretName: "perses-ui-public-shares",
+		Token:      "sa-k8s-tok",
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewK8sSecretBackend stale: %v", err)
+	}
+	if _, err := staleBackend.Load(context.Background()); err != nil {
+		t.Fatalf("staleBackend.Load: %v", err)
+	}
+	// Advance secret RV via primary backend
+	if _, _, err := store.Create(context.Background(), CreateInput{
+		Project:           "obs",
+		Dashboard:         "dash3",
+		AllowedNamespaces: []string{"team-a"},
+		CreatedBy:         "admin",
+	}); err != nil {
+		t.Fatalf("Create #3: %v", err)
+	}
+	if err := staleBackend.Save(context.Background(), nil); !errors.Is(err, ErrShareConflict) {
+		t.Fatalf("expected ErrShareConflict for stale resourceVersion, got %v", err)
+	}
+}
+
+func TestStorePeriodicReloadMultiReplicaConvergence(t *testing.T) {
+	backend := NewMemoryBackend(nil)
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+
+	replicaA := NewStore(backend, true)
+	replicaA.now = func() time.Time { return now }
+
+	replicaB := NewStore(backend, true)
+	replicaB.now = func() time.Time { return now }
+
+	view, tok, err := replicaA.Create(context.Background(), CreateInput{
+		Project:           "obs",
+		Dashboard:         "overview",
+		AllowedNamespaces: []string{"team-a"},
+		CreatedBy:         "admin",
+	})
+	if err != nil {
+		t.Fatalf("replicaA.Create: %v", err)
+	}
+
+	// Replica B loads and caches the share.
+	if _, err := replicaB.Resolve(context.Background(), tok); err != nil {
+		t.Fatalf("replicaB initial Resolve: %v", err)
+	}
+
+	// Replica A revokes the share.
+	if err := replicaA.Delete(context.Background(), view.ID); err != nil {
+		t.Fatalf("replicaA.Delete: %v", err)
+	}
+
+	// Before TTL expires, replicaB still has cached record; after TTL elapses, replicaB reloads and sees revocation.
+	now = now.Add(DefaultReloadTTL + time.Second)
+	if _, err := replicaB.Resolve(context.Background(), tok); !errors.Is(err, ErrShareNotFound) {
+		t.Fatalf("replicaB Resolve after TTL: got %v, want ErrShareNotFound", err)
+	}
 }
 
 func TestIsAllowedShareAPIPath(t *testing.T) {
@@ -211,7 +287,7 @@ func TestIsAllowedShareAPIPath(t *testing.T) {
 		"/api/v1/projects/obs/variables",
 		"/api/v1/globaldatasources",
 		"/api/v1/globaldatasources/vm",
-		"/api/v1/globalvariables",
+		"/api/v1/globalvariables/site_branding_config",
 		"/api/v1/plugins",
 		"/api/v1/health",
 	}
@@ -228,6 +304,9 @@ func TestIsAllowedShareAPIPath(t *testing.T) {
 		"/api/v1/projects/obs/dashboards/other-dash",
 		"/api/v1/projects/other/dashboards/overview",
 		"/api/v1/projects/other/datasources",
+		"/api/v1/globalvariables",
+		"/api/v1/globalvariables/role_view_permissions_config",
+		"/api/v1/globalvariables/alert_rules_config",
 		"/api/v1/users",
 		"/api/v1/globalrolebindings",
 		"/api/v1/globalsecrets",

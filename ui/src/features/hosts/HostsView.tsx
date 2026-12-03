@@ -26,13 +26,14 @@ import {
 import { alpha, useTheme } from '@mui/material/styles';
 import Refresh from 'mdi-material-ui/Refresh';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { datasourceTargetKey, useDatasourceTargets } from '@/lib/api/datasources';
 import type { LiveHostRecord } from '@/lib/api/metrics';
 import { fetchLiveClusterHosts } from '@/lib/api/metrics';
 import { queryKeys } from '@/lib/api/queryKeys';
+import { getEnforcedNamespaces, subscribeEnforcedNamespaces } from '@/lib/api/workspace';
 import { getThresholdTokens } from '@/theme/appTheme';
 import type { ThresholdPalette } from '@/theme/surface';
 import { OsBadgeIcon } from '@/components/ui/BrandIcons';
@@ -65,6 +66,12 @@ export function HostsView() {
   const mode = theme.palette.mode;
   const thresholds = theme.palette.thresholds ?? getThresholdTokens(mode);
   const navigate = useNavigate();
+  const enforcedNamespaces = useSyncExternalStore(
+    subscribeEnforcedNamespaces,
+    getEnforcedNamespaces,
+    getEnforcedNamespaces,
+  );
+  const isWorkspaceScoped = enforcedNamespaces !== null;
 
   const {
     targets: promTargets,
@@ -181,6 +188,18 @@ export function HostsView() {
     const start = page * rowsPerPage;
     return filteredHosts.slice(start, start + rowsPerPage);
   }, [filteredHosts, page, rowsPerPage]);
+
+  if (isWorkspaceScoped) {
+    return (
+      <Stack spacing={2}>
+        <Alert severity="info">
+          <strong>Admin-plane view:</strong> Cluster node and NVIDIA DCGM GPU metrics do not carry Kubernetes{' '}
+          <code>namespace</code> labels, so host-level telemetry is intentionally unavailable under workspace namespace
+          isolation for non-admin users. Contact a site administrator for cluster-wide infrastructure capacity.
+        </Alert>
+      </Stack>
+    );
+  }
 
   if (loadingDatasources || (Boolean(activeTarget) && isLoading)) {
     return (
