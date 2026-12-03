@@ -1717,24 +1717,40 @@ func (h *Handler) serveMultiNamespaceTraceFanout(w http.ResponseWriter, r *http.
 				}
 			}
 		} else if rewritten.Subpath == "/api/v3/traces" {
-			var single map[string]json.RawMessage
-			if json.Unmarshal(filtered, &single) == nil {
-				if resRaw, hasRes := single["result"]; hasRes {
+			extractV3RS := func(obj map[string]json.RawMessage) bool {
+				if resRaw, hasRes := obj["result"]; hasRes {
 					var resObj struct {
 						ResourceSpans []json.RawMessage `json:"resourceSpans"`
 					}
 					if json.Unmarshal(resRaw, &resObj) == nil {
 						v3ResSpans = append(v3ResSpans, resObj.ResourceSpans...)
+						return true
 					}
-				} else if rsRaw, hasRS := single["resourceSpans"]; hasRS {
+				} else if rsRaw, hasRS := obj["resourceSpans"]; hasRS {
 					var rsList []json.RawMessage
 					if json.Unmarshal(rsRaw, &rsList) == nil {
 						v3ResSpans = append(v3ResSpans, rsList...)
+						return true
 					}
 				}
+				return false
+			}
+			var single map[string]json.RawMessage
+			if json.Unmarshal(filtered, &single) == nil {
+				extractV3RS(single)
 			} else {
-				v3NDJSON.Write(filtered)
-				if !bytes.HasSuffix(filtered, []byte("\n")) {
+				scanner := bufio.NewScanner(bytes.NewReader(filtered))
+				scanner.Buffer(make([]byte, 0, 64*1024), maxInspectResponseBytes)
+				for scanner.Scan() {
+					line := bytes.TrimSpace(scanner.Bytes())
+					if len(line) == 0 {
+						continue
+					}
+					var chunk map[string]json.RawMessage
+					if json.Unmarshal(line, &chunk) == nil && extractV3RS(chunk) {
+						continue
+					}
+					v3NDJSON.Write(line)
 					v3NDJSON.WriteByte('\n')
 				}
 			}

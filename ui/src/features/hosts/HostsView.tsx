@@ -105,7 +105,7 @@ export function HostsView() {
   } = useQuery<LiveHostRecord[], Error>({
     queryKey: queryKeys.clusterHosts(selectedTargetKey),
     queryFn: () => fetchLiveClusterHosts(activeTarget!),
-    enabled: Boolean(activeTarget),
+    enabled: Boolean(activeTarget) && !isWorkspaceScoped,
     refetchInterval: 30000,
   });
 

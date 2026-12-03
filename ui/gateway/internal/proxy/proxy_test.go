@@ -1103,6 +1103,18 @@ func TestServeScopedMultiNamespaceJaegerFanoutAndMixedTraceByID(t *testing.T) {
 			default:
 				http.Error(w, "unexpected tags: "+r.URL.Query().Get("tags"), http.StatusBadRequest)
 			}
+		case "/proxy/globaldatasources/vt/api/v3/traces":
+			ns := r.URL.Query().Get("query.attributes[k8s.namespace.name]")
+			switch ns {
+			case "team-a":
+				_, _ = w.Write([]byte(`{"result":{"resourceSpans":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"team-a"}}]},"scopeSpans":[{"spans":[{"spanId":"v3-s1","name":"op-a"}]}]}]}}`))
+			case "team-b":
+				// Multi-chunk NDJSON response for team-b
+				_, _ = w.Write([]byte(`{"result":{"resourceSpans":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"team-b"}}]},"scopeSpans":[{"spans":[{"spanId":"v3-s2","name":"op-b1"}]}]}]}}` + "\n" +
+					`{"result":{"resourceSpans":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"team-b"}}]},"scopeSpans":[{"spans":[{"spanId":"v3-s3","name":"op-b2"}]}]}]}}` + "\n"))
+			default:
+				http.Error(w, "unexpected v3 attr: "+ns, http.StatusBadRequest)
+			}
 		case "/proxy/globaldatasources/vt/api/traces/mixed-trace":
 			_, _ = w.Write([]byte(`{"data":[{"traceID":"mixed-trace","spans":[{"spanID":"s-a","processID":"p1","tags":[]},{"spanID":"s-victim","processID":"p2","tags":[]}],"processes":{"p1":{"tags":[{"key":"k8s.namespace.name","value":"team-a"}]},"p2":{"tags":[{"key":"k8s.namespace.name","value":"victim"}]}}}]}`))
 		case "/proxy/globaldatasources/vt/api/traces/foreign-only":
@@ -1166,5 +1178,17 @@ func TestServeScopedMultiNamespaceJaegerFanoutAndMixedTraceByID(t *testing.T) {
 	h.ServeScoped(forRec, forReq, []string{"team-a"}, false)
 	if forRec.Code != http.StatusForbidden {
 		t.Fatalf("foreign-only trace status=%d, want 403", forRec.Code)
+	}
+
+	// 6. Multi-namespace /api/v3/traces merges single-JSON and multi-chunk NDJSON responses without dropping NDJSON.
+	v3TrReq := httptest.NewRequest(http.MethodGet, "/proxy/globaldatasources/vt/api/v3/traces", nil)
+	v3TrRec := httptest.NewRecorder()
+	h.ServeScoped(v3TrRec, v3TrReq, []string{"team-a", "team-b"}, false)
+	if v3TrRec.Code != http.StatusOK {
+		t.Fatalf("v3 traces fanout status=%d body=%s", v3TrRec.Code, v3TrRec.Body.String())
+	}
+	v3Body := v3TrRec.Body.String()
+	if !strings.Contains(v3Body, "v3-s1") || !strings.Contains(v3Body, "v3-s2") || !strings.Contains(v3Body, "v3-s3") {
+		t.Fatalf("v3 traces fanout dropped spans: %s", v3Body)
 	}
 }
