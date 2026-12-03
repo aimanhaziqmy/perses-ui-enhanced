@@ -12,7 +12,18 @@ vi.mock('@/lib/api/http', async (importOriginal) => {
   };
 });
 
-import { fetchLiveClusterHosts, resolveSampleNode } from '../metrics';
+import { extractInstanceHost, fetchLiveClusterHosts, resolveSampleNode } from '../metrics';
+
+describe('extractInstanceHost', () => {
+  it('extracts host from IPv4, hostname, bracketed IPv6, and bare IPv6', () => {
+    expect(extractInstanceHost('10.0.0.11:9100')).toBe('10.0.0.11');
+    expect(extractInstanceHost('worker-01:9100')).toBe('worker-01');
+    expect(extractInstanceHost('[fd00::1]:9100')).toBe('fd00::1');
+    expect(extractInstanceHost('fd00::1')).toBe('fd00::1');
+    expect(extractInstanceHost('')).toBe('');
+    expect(extractInstanceHost(undefined)).toBe('');
+  });
+});
 
 describe('resolveSampleNode', () => {
   it('prefers direct node/nodename/Hostname labels over IP lookup maps', () => {
@@ -362,5 +373,51 @@ describe('fetchLiveClusterHosts', () => {
     const hosts = await fetchLiveClusterHosts('baremetal-prom');
     expect(hosts).toHaveLength(1);
     expect(hosts[0]).toMatchObject({ hostname: 'baremetal-01', cores: 24, online: true });
+  });
+
+  it('merges node_uname_info into kube_node_info node name when nodename differs from k8s node name', async () => {
+    persesFetchFnMock.mockImplementation(async (url: string) => {
+      const q = new URL(url, 'http://localhost').searchParams.get('query') ?? '';
+      const jsonResp = (result: unknown[]) =>
+        new Response(JSON.stringify({ status: 'success', data: { resultType: 'vector', result } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+
+      if (q.includes('kube_node_info|kube_node_role|kube_pod_info')) {
+        return jsonResp([
+          {
+            metric: { __name__: 'kube_node_info', node: 'k8s-worker-01', internal_ip: 'fd00::11' },
+            value: [1, '1'],
+          },
+        ]);
+      }
+      if (q.includes('node_uname_info')) {
+        return jsonResp([
+          {
+            metric: {
+              __name__: 'node_uname_info',
+              instance: '[fd00::11]:9100',
+              nodename: 'worker01.corp.local',
+              machine: 'x86_64',
+            },
+            value: [1, '1'],
+          },
+        ]);
+      }
+      if (q.includes('count by')) {
+        return jsonResp([{ metric: { instance: '[fd00::11]:9100' }, value: [1, '16'] }]);
+      }
+      return jsonResp([]);
+    });
+
+    const hosts = await fetchLiveClusterHosts('ipv6-prom');
+    expect(hosts).toHaveLength(1);
+    expect(hosts[0]).toMatchObject({
+      hostname: 'k8s-worker-01',
+      ip: 'fd00::11',
+      arch: 'x86_64',
+      cores: 16,
+    });
   });
 });

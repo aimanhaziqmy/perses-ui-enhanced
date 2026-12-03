@@ -79,11 +79,24 @@ export interface NodeResolutionMaps {
   podIpToNode?: ReadonlyMap<string, string>;
 }
 
+export function extractInstanceHost(instance?: string): string {
+  if (!instance) return '';
+  if (instance.startsWith('[')) {
+    const end = instance.indexOf(']');
+    if (end !== -1) return instance.slice(1, end);
+  }
+  const lastColon = instance.lastIndexOf(':');
+  if (lastColon !== -1 && instance.indexOf(':') === lastColon) {
+    return instance.slice(0, lastColon);
+  }
+  return instance;
+}
+
 export function resolveSampleNode(metric: Record<string, string>, maps?: NodeResolutionMaps): string {
   const direct = metric.node || metric.nodename || metric.Hostname;
   if (direct) return direct;
 
-  const ip = metric.instance?.split(':')[0] || '';
+  const ip = extractInstanceHost(metric.instance);
   if (!ip) return '';
 
   return maps?.ipToNode?.get(ip) || maps?.instanceToNode?.get(ip) || maps?.podIpToNode?.get(ip) || ip;
@@ -150,7 +163,7 @@ export async function fetchLiveClusterHosts(target: DatasourceTarget | string): 
 
   const instanceToNode = new Map<string, string>();
   for (const s of unameInfo) {
-    const ip = s.metric.instance?.split(':')[0];
+    const ip = extractInstanceHost(s.metric.instance);
     const nodename = s.metric.node || s.metric.nodename;
     if (ip && nodename) {
       instanceToNode.set(ip, nodename);
@@ -216,7 +229,8 @@ export async function fetchLiveClusterHosts(target: DatasourceTarget | string): 
   }
 
   for (const s of unameInfo) {
-    const name = resolveSampleNode(s.metric, nodeMaps);
+    const ip = extractInstanceHost(s.metric.instance);
+    const name = (ip ? ipToNode.get(ip) : undefined) || resolveSampleNode(s.metric, nodeMaps);
     if (!name) continue;
     const host = ensureHost(name);
     host.os = (s.metric.sysname || 'linux').toLowerCase();
