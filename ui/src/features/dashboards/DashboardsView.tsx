@@ -1,30 +1,10 @@
-import {
-  Alert,
-  Box,
-  Button,
-  Card,
-  CardContent,
-  CircularProgress,
-  Stack,
-  Typography,
-} from '@mui/material';
+import { Alert, CircularProgress, Stack } from '@mui/material';
 import type { DashboardResource, FolderResource, ProjectResource } from '@perses-dev/client';
-import { ErrorAlert, ErrorBoundary, getResourceDisplayName } from '@perses-dev/components';
-import { ViewDashboard } from '@perses-dev/dashboards';
-import ArrowLeft from 'mdi-material-ui/ArrowLeft';
-import FolderPlusOutline from 'mdi-material-ui/FolderPlusOutline';
-import Fullscreen from 'mdi-material-ui/Fullscreen';
-import FullscreenExit from 'mdi-material-ui/FullscreenExit';
-import Plus from 'mdi-material-ui/Plus';
-import ShareVariantOutline from 'mdi-material-ui/ShareVariantOutline';
+import { getResourceDisplayName } from '@perses-dev/components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 
-import { DashboardBrowserCard } from './DashboardBrowserCard';
-import { DashboardDialogs } from './DashboardDialogs';
-
-import { usePersesDatasourceApi } from '@/lib/api/datasources';
 import {
   DEFAULT_EXPLORER_DEFAULTS,
   LOGS_PREFS_UPDATED_EVENT,
@@ -32,37 +12,16 @@ import {
   getLocalExplorerDefaults,
   loadLogsExplorerPrefs,
 } from '@/lib/api/explorerDefaults';
-import {
-  addDashboardToFolderItems,
-  collectFolderDashboardNames,
-  createFolder,
-  deleteFolder,
-  fetchFolders,
-  removeDashboardFromFolderItems,
-  updateFolder,
-} from '@/lib/api/folders';
+import { fetchFolders } from '@/lib/api/folders';
 import { ForbiddenError } from '@/lib/api/http';
-import { createProject, deleteProject, fetchProjects } from '@/lib/api/projects';
-import {
-  type PublicSharesConfig,
-  createPublicShare,
-  deletePublicShare,
-  fetchPublicShares,
-  findShareForTarget,
-  isPublicShareFeatureEnabled,
-} from '@/lib/api/publicShares';
+import { fetchProjects } from '@/lib/api/projects';
 import { queryKeys } from '@/lib/api/queryKeys';
-import {
-  countUnsupportedMigratedQueries,
-  createDashboard,
-  deleteDashboard,
-  fetchDashboard,
-  fetchDashboards,
-  isGrafanaDashboardJson,
-  migrateGrafanaDashboard,
-  unwrapGrafanaDashboard,
-  updateDashboard,
-} from './api/dashboards';
+import { DashboardBrowserCard } from './DashboardBrowserCard';
+import { DashboardDetailPanel } from './DashboardDetailPanel';
+import { DashboardDialogs } from './DashboardDialogs';
+import { fetchDashboard, fetchDashboards } from './api/dashboards';
+import { useDashboardMutations } from './hooks/useDashboardMutations';
+import { useDashboardSharing } from './hooks/useDashboardSharing';
 
 export function DashboardsView({
   isEmbed = false,
@@ -108,6 +67,7 @@ export function DashboardsView({
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>(() =>
     defaultProject ? { [defaultProject]: true } : {},
   );
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [projectPage, setProjectPage] = useState<number>(0);
   const [projectsPerPage, setProjectsPerPage] = useState<number>(10);
   const [selectedProject, setSelectedProject] = useState<string>(() => embedProject || defaultProject);
@@ -162,62 +122,6 @@ export function DashboardsView({
   const userPreferenceTimezone = useUtcPreference ? 'UTC' : 'local';
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'warning' | 'error'; text: string } | null>(null);
 
-  // Share & Embed modal state
-  const [shareTarget, setShareTarget] = useState<{ project: string; dashboard: DashboardResource } | null>(null);
-  const [shareScope, setShareScope] = useState<'dashboard' | 'panel'>('dashboard');
-  const [sharePanelKey, setSharePanelKey] = useState<string>('');
-  const [shareVisibility, setShareVisibility] = useState<'private' | 'public'>('private');
-  const [shareBare, setShareBare] = useState<boolean>(false);
-  const [shareNamespaceScope, setShareNamespaceScope] = useState<string>('*');
-  const [shareSaving, setShareSaving] = useState<boolean>(false);
-  const [shareError, setShareError] = useState<string | null>(null);
-  const [shareCopied, setShareCopied] = useState<'url' | 'iframe' | null>(null);
-  const [createdShareToken, setCreatedShareToken] = useState<{ id: string; token: string } | null>(null);
-
-  // Project create/delete dialogs
-  const [createProjOpen, setCreateProjOpen] = useState(false);
-  const [projName, setProjName] = useState('');
-  const [projDisplayName, setProjDisplayName] = useState('');
-  const [projError, setProjError] = useState<string | null>(null);
-  const [projSaving, setProjSaving] = useState(false);
-  const [deleteProjOpen, setDeleteProjOpen] = useState(false);
-
-  // Dashboard create/delete dialogs
-  const [createDashOpen, setCreateDashOpen] = useState(false);
-  const [createMode, setCreateMode] = useState<'blank' | 'clone' | 'import'>('blank');
-  const [dashName, setDashName] = useState('');
-  const [dashDisplayName, setDashDisplayName] = useState('');
-  const [cloneSourceProject, setCloneSourceProject] = useState('');
-  const [cloneSourceDashboard, setCloneSourceDashboard] = useState('');
-  const [importJsonText, setImportJsonText] = useState('');
-  const [useDefaultDatasource, setUseDefaultDatasource] = useState(true);
-  const [migratingGrafana, setMigratingGrafana] = useState(false);
-  const [dashError, setDashError] = useState<string | null>(null);
-  const [dashSaving, setDashSaving] = useState(false);
-  const [deleteDashOpen, setDeleteDashOpen] = useState(false);
-
-  // Folder state & dialogs
-  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
-  const [selectedFolder, setSelectedFolder] = useState<string>('');
-  const [createFolderOpen, setCreateFolderOpen] = useState(false);
-  const [folderName, setFolderName] = useState('');
-  const [folderDisplayName, setFolderDisplayName] = useState('');
-  const [folderError, setFolderError] = useState<string | null>(null);
-  const [folderSaving, setFolderSaving] = useState(false);
-  const [deleteFolderTarget, setDeleteFolderTarget] = useState<{ project: string; folder: FolderResource } | null>(null);
-
-  const detectedImportFormat = useMemo<'empty' | 'grafana' | 'perses' | 'invalid'>(() => {
-    const trimmed = importJsonText.trim();
-    if (!trimmed) return 'empty';
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'invalid';
-      return isGrafanaDashboardJson(parsed as Record<string, unknown>) ? 'grafana' : 'perses';
-    } catch {
-      return 'invalid';
-    }
-  }, [importJsonText]);
-
   const {
     data: projects,
     isInitialLoading: loadingProjects,
@@ -226,14 +130,6 @@ export function DashboardsView({
     queryKey: ['perses', 'projects'],
     queryFn: fetchProjects,
     enabled: !isEmbed,
-  });
-
-  const publicShareEnabled = isPublicShareFeatureEnabled();
-  const { data: publicSharesConfig = { shares: [] } } = useQuery<PublicSharesConfig, Error>({
-    queryKey: queryKeys.publicShares,
-    queryFn: fetchPublicShares,
-    enabled: !isEmbed && isSiteAdmin && publicShareEnabled,
-    retry: false,
   });
 
   useEffect(() => {
@@ -303,12 +199,6 @@ export function DashboardsView({
     enabled: Boolean(selectedProject) && !isEmbed,
   });
 
-  const { data: cloneProjectDashboards = [] } = useQuery<DashboardResource[], Error>({
-    queryKey: ['perses', 'dashboards', cloneSourceProject],
-    queryFn: () => fetchDashboards(cloneSourceProject),
-    enabled: createDashOpen && createMode === 'clone' && Boolean(cloneSourceProject),
-  });
-
   useEffect(() => {
     if (isEmbed) return;
     if (!dashboards || dashboards.length === 0) {
@@ -361,602 +251,31 @@ export function DashboardsView({
     };
   }, [activeDashboard, isEmbed, embedPanelKey]);
 
-  const activePublicShare = useMemo(() => {
-    if (!shareTarget) return undefined;
-    return findShareForTarget(
-      publicSharesConfig,
-      shareTarget.project,
-      shareTarget.dashboard.metadata.name,
-      shareScope === 'panel' ? sharePanelKey : undefined,
-    );
-  }, [publicSharesConfig, shareTarget, shareScope, sharePanelKey]);
+  const sharing = useDashboardSharing({
+    isEmbed,
+    isSiteAdmin,
+    workspaceIsolationEnabled,
+    availableNamespaces,
+  });
 
-  useEffect(() => {
-    if (activePublicShare) {
-      setShareNamespaceScope(activePublicShare.allowedNamespaces[0] || (workspaceIsolationEnabled ? '' : '*'));
-    }
-  }, [activePublicShare, workspaceIsolationEnabled]);
-
-  const openShareModal = (projectName: string, dash: DashboardResource) => {
-    setShareTarget({ project: projectName, dashboard: dash });
-    setShareScope('dashboard');
-    const firstPanel = Object.keys(dash.spec?.panels ?? {})[0] ?? '';
-    setSharePanelKey(firstPanel);
-    setShareVisibility('private');
-    setShareBare(false);
-    setShareNamespaceScope(availableNamespaces[0] || (workspaceIsolationEnabled ? '' : '*'));
-    setShareError(null);
-    setShareCopied(null);
-    setCreatedShareToken(null);
-  };
-
-  const handlePublishPublicShare = async () => {
-    if (!shareTarget || !isSiteAdmin) return;
-    if (!publicShareEnabled) {
-      setShareError('Public unauthenticated dashboard shares are currently disabled.');
-      return;
-    }
-    const trimmedScope = shareNamespaceScope.trim();
-    if (!trimmedScope || (workspaceIsolationEnabled && trimmedScope === '*')) {
-      setShareError('Select an explicit namespace scope before publishing.');
-      return;
-    }
-    setShareSaving(true);
-    setShareError(null);
-    try {
-      if (activePublicShare) {
-        await deletePublicShare(activePublicShare.id);
-      }
-      const created = await createPublicShare({
-        project: shareTarget.project,
-        dashboard: shareTarget.dashboard.metadata.name,
-        panel: shareScope === 'panel' ? sharePanelKey : undefined,
-        allowedNamespaces: [trimmedScope],
-      });
-      setCreatedShareToken({ id: created.share.id, token: created.token });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.publicShares });
-    } catch (err) {
-      setShareError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setShareSaving(false);
-    }
-  };
-
-  const handleRevokePublicShare = async () => {
-    if (!activePublicShare || !isSiteAdmin) return;
-    setShareSaving(true);
-    setShareError(null);
-    try {
-      await deletePublicShare(activePublicShare.id);
-      setCreatedShareToken(null);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.publicShares });
-    } catch (err) {
-      setShareError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setShareSaving(false);
-    }
-  };
-
-  const datasourceApi = usePersesDatasourceApi(selectedProject || undefined);
-
-  const handleSaveDashboard = async (updated: DashboardResource) => {
-    setFeedback(null);
-    const payload: DashboardResource = {
-      ...updated,
-      metadata: {
-        ...updated.metadata,
-        project: selectedProject,
-      },
-    };
-    try {
-      const saved = await updateDashboard(selectedProject, payload);
-      queryClient.setQueryData(
-        ['perses', 'dashboard', selectedProject, saved.metadata.name],
-        saved,
-      );
-      await queryClient.invalidateQueries({ queryKey: ['perses', 'dashboards', selectedProject] });
-      setStartInEditMode(false);
-      setFeedback({
-        kind: 'success',
-        text: `Dashboard "${getResourceDisplayName(saved)}" saved to Perses.`,
-      });
-      return saved;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setFeedback({ kind: 'error', text: msg });
-      throw err;
-    }
-  };
-
-  const handleCreateProject = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const slug = projName.trim();
-    if (!slug) {
-      setProjError('Project ID is required.');
-      return;
-    }
-    if (!/^[a-zA-Z0-9._-]+$/.test(slug)) {
-      setProjError('Project ID can only contain letters, numbers, ".", "_", and "-".');
-      return;
-    }
-    setProjSaving(true);
-    setProjError(null);
-    setFeedback(null);
-    try {
-      const created = await createProject({
-        kind: 'Project',
-        metadata: { name: slug },
-        spec: {
-          display: {
-            name: projDisplayName.trim() || slug,
-          },
-        },
-      });
-      await queryClient.invalidateQueries({ queryKey: ['perses', 'projects'] });
-      setSelectedProject(created.metadata.name);
-      setSelectedDashboardName('');
-      setCreateProjOpen(false);
-      setProjName('');
-      setProjDisplayName('');
-      setFeedback({ kind: 'success', text: `Created project "${created.metadata.name}".` });
-    } catch (err) {
-      setProjError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setProjSaving(false);
-    }
-  };
-
-  const handleDeleteProject = async () => {
-    if (!selectedProject) return;
-    setProjSaving(true);
-    setFeedback(null);
-    try {
-      const deleted = selectedProject;
-      await deleteProject(deleted);
-      await queryClient.invalidateQueries({ queryKey: ['perses', 'projects'] });
-      await queryClient.invalidateQueries({ queryKey: ['perses', 'all-dashboards'] });
-      setDeleteProjOpen(false);
-      setSelectedProject('');
-      setSelectedDashboardName('');
-      setViewMode('list');
-      setFeedback({ kind: 'success', text: `Deleted project "${deleted}".` });
-    } catch (err) {
-      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
-      setDeleteProjOpen(false);
-    } finally {
-      setProjSaving(false);
-    }
-  };
-
-  const openCreateDashboardModal = () => {
-    setDashError(null);
-    setCreateMode('blank');
-    setDashName('');
-    setDashDisplayName('');
-    setSelectedFolder('');
-    setCloneSourceProject(selectedProject);
-    setCloneSourceDashboard(selectedDashboardName);
-    setImportJsonText('');
-    setCreateDashOpen(true);
-  };
+  const mutations = useDashboardMutations({
+    selectedProject,
+    setSelectedProject,
+    selectedDashboardName,
+    setSelectedDashboardName,
+    setViewMode,
+    setStartInEditMode,
+    setExpandedProjects,
+    setExpandedFolders,
+    allFoldersByProject,
+    setFeedback,
+  });
 
   const openDashboardDetail = (projectName: string, dashboardName: string, editMode = false) => {
     setSelectedProject(projectName);
     setSelectedDashboardName(dashboardName);
     setStartInEditMode(editMode);
     setViewMode('detail');
-  };
-
-  const openCreateInProject = (
-    projectName: string,
-    mode: 'blank' | 'clone' | 'import' = 'blank',
-    sourceDashName = '',
-    folder = '',
-  ) => {
-    setSelectedProject(projectName);
-    setDashError(null);
-    setCreateMode(mode);
-    setDashName(mode === 'clone' && sourceDashName ? `${sourceDashName}-copy` : '');
-    setDashDisplayName('');
-    setSelectedFolder(folder);
-    setCloneSourceProject(projectName);
-    setCloneSourceDashboard(sourceDashName);
-    setImportJsonText('');
-    setCreateDashOpen(true);
-  };
-
-  const openCreateFolderInProject = (projectName: string) => {
-    setSelectedProject(projectName);
-    setFolderName('');
-    setFolderDisplayName('');
-    setFolderError(null);
-    setCreateFolderOpen(true);
-  };
-
-  const handleCreateFolder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedProject) return;
-    const slug = folderName.trim();
-    if (!slug) {
-      setFolderError('Folder ID is required.');
-      return;
-    }
-    if (!/^[a-zA-Z0-9._-]+$/.test(slug)) {
-      setFolderError('Folder ID can only contain letters, numbers, ".", "_", and "-".');
-      return;
-    }
-    setFolderSaving(true);
-    setFolderError(null);
-    setFeedback(null);
-    try {
-      const created = await createFolder(selectedProject, {
-        kind: 'Folder',
-        metadata: { name: slug, project: selectedProject },
-        spec: {
-          display: { name: folderDisplayName.trim() || slug },
-          items: [],
-        },
-      });
-      await queryClient.invalidateQueries({ queryKey: ['perses', 'all-folders'] });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.projectFolders(selectedProject) });
-      setExpandedProjects((prev) => ({ ...prev, [selectedProject]: true }));
-      setExpandedFolders((prev) => ({ ...prev, [`${selectedProject}/${created.metadata.name}`]: true }));
-      setCreateFolderOpen(false);
-      setFeedback({
-        kind: 'success',
-        text: `Created folder "${created.spec?.display?.name || created.metadata.name}" in "${selectedProject}".`,
-      });
-    } catch (err) {
-      setFolderError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setFolderSaving(false);
-    }
-  };
-
-  const handleDeleteFolder = async () => {
-    if (!deleteFolderTarget) return;
-    setFolderSaving(true);
-    setFeedback(null);
-    try {
-      const { project, folder } = deleteFolderTarget;
-      await deleteFolder(project, folder.metadata.name);
-      await queryClient.invalidateQueries({ queryKey: ['perses', 'all-folders'] });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.projectFolders(project) });
-      setDeleteFolderTarget(null);
-      setFeedback({
-        kind: 'success',
-        text: `Deleted folder "${folder.spec?.display?.name || folder.metadata.name}".`,
-      });
-    } catch (err) {
-      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
-      setDeleteFolderTarget(null);
-    } finally {
-      setFolderSaving(false);
-    }
-  };
-
-  const attachDashboardToSelectedFolder = async (
-    project: string,
-    dashboardName: string,
-  ): Promise<string | null> => {
-    if (!selectedFolder) return null;
-    const folders = allFoldersByProject[project] ?? [];
-    const targetFolder = folders.find((f) => f.metadata.name === selectedFolder);
-    if (!targetFolder) return null;
-    try {
-      const nextItems = addDashboardToFolderItems(targetFolder.spec?.items, dashboardName);
-      await updateFolder(project, {
-        ...targetFolder,
-        spec: {
-          ...targetFolder.spec,
-          items: nextItems,
-        },
-      });
-      await queryClient.invalidateQueries({ queryKey: ['perses', 'all-folders'] });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.projectFolders(project) });
-      return null;
-    } catch (err) {
-      return err instanceof Error ? err.message : String(err);
-    }
-  };
-
-  const handleExportDashboardJson = (dash: DashboardResource) => {
-    const blob = new Blob([JSON.stringify(dash, null, 2)], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `${dash.metadata.name}.json`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    URL.revokeObjectURL(url);
-  };
-
-  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImportJsonText(reader.result);
-      }
-    };
-    reader.readAsText(file);
-  };
-
-  const handlePreviewMigrateGrafana = async () => {
-    setDashError(null);
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(importJsonText) as Record<string, unknown>;
-    } catch {
-      setDashError('Invalid JSON payload.');
-      return;
-    }
-    setMigratingGrafana(true);
-    try {
-      const migrated = await migrateGrafanaDashboard(parsed, useDefaultDatasource);
-      const unwrapped = unwrapGrafanaDashboard(parsed);
-      if (!dashName.trim()) {
-        const candidateSlug = String(migrated.metadata?.name || unwrapped.uid || unwrapped.title || '')
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9._-]+/g, '-')
-          .replace(/^-+|-+$/g, '');
-        if (candidateSlug) setDashName(candidateSlug);
-      }
-      if (!dashDisplayName.trim() && migrated.spec?.display?.name) {
-        setDashDisplayName(migrated.spec.display.name);
-      }
-      setImportJsonText(JSON.stringify(migrated, null, 2));
-      const unsupported = countUnsupportedMigratedQueries(migrated);
-      if (unsupported > 0) {
-        setDashError(
-          `Converted to Perses JSON, but ${unsupported} panel query slot(s) could not be auto-translated (marked "migration_from_grafana_not_supported"). You can still create the dashboard and adjust those queries in Edit mode.`,
-        );
-      }
-    } catch (err) {
-      setDashError(`Grafana migration failed: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setMigratingGrafana(false);
-    }
-  };
-
-  const handleCreateDashboard = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedProject) return;
-    setDashError(null);
-    setFeedback(null);
-
-    let payload: DashboardResource;
-
-    if (createMode === 'blank') {
-      const slug = dashName.trim();
-      if (!slug) {
-        setDashError('Dashboard ID is required.');
-        return;
-      }
-      if (!/^[a-zA-Z0-9._-]+$/.test(slug)) {
-        setDashError('Dashboard ID can only contain letters, numbers, ".", "_", and "-".');
-        return;
-      }
-      payload = {
-        kind: 'Dashboard',
-        metadata: { name: slug, project: selectedProject },
-        spec: {
-          display: { name: dashDisplayName.trim() || slug },
-          duration: '1h',
-          refreshInterval: '0s',
-          variables: [],
-          panels: {},
-          layouts: [],
-        },
-      };
-    } else if (createMode === 'clone') {
-      const slug = dashName.trim();
-      if (!slug) {
-        setDashError('New dashboard ID is required.');
-        return;
-      }
-      if (!/^[a-zA-Z0-9._-]+$/.test(slug)) {
-        setDashError('Dashboard ID can only contain letters, numbers, ".", "_", and "-".');
-        return;
-      }
-      if (!cloneSourceProject || !cloneSourceDashboard) {
-        setDashError('Select a source project and dashboard to clone.');
-        return;
-      }
-      setDashSaving(true);
-      try {
-        const source = await fetchDashboard(cloneSourceProject, cloneSourceDashboard);
-        payload = {
-          kind: 'Dashboard',
-          metadata: { name: slug, project: selectedProject },
-          spec: {
-            ...JSON.parse(JSON.stringify(source.spec)),
-            display: {
-              ...source.spec.display,
-              name: dashDisplayName.trim() || `${getResourceDisplayName(source)} (Copy)`,
-            },
-          },
-        };
-      } catch (err) {
-        setDashSaving(false);
-        setDashError(err instanceof Error ? err.message : String(err));
-        return;
-      }
-    } else {
-      // Import Perses JSON or auto-migrate Grafana JSON
-      let parsed: Record<string, unknown>;
-      try {
-        parsed = JSON.parse(importJsonText) as Record<string, unknown>;
-      } catch {
-        setDashError('Invalid JSON payload. Paste a valid Perses or Grafana Dashboard JSON object.');
-        return;
-      }
-
-      let sourceDashboard: DashboardResource | null = null;
-      let unsupportedCount = 0;
-
-      if (isGrafanaDashboardJson(parsed)) {
-        setDashSaving(true);
-        try {
-          sourceDashboard = await migrateGrafanaDashboard(parsed, useDefaultDatasource);
-          unsupportedCount = countUnsupportedMigratedQueries(sourceDashboard);
-        } catch (err) {
-          setDashSaving(false);
-          setDashError(`Grafana migration failed: ${err instanceof Error ? err.message : String(err)}`);
-          return;
-        }
-      }
-
-      const rawMeta = (
-        sourceDashboard?.metadata ??
-        (parsed.metadata && typeof parsed.metadata === 'object' ? parsed.metadata : {})
-      ) as Partial<DashboardResource['metadata']>;
-      const rawSpec = (
-        sourceDashboard?.spec ??
-        (parsed.spec && typeof parsed.spec === 'object' ? parsed.spec : parsed)
-      ) as DashboardResource['spec'];
-
-      const unwrappedGrafana = unwrapGrafanaDashboard(parsed);
-      const fallbackSlugSource = String(
-        rawMeta.name || unwrappedGrafana.uid || unwrappedGrafana.title || '',
-      )
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9._-]+/g, '-')
-        .replace(/^-+|-+$/g, '');
-
-      const slug = dashName.trim() || String(rawMeta.name ?? '').trim() || fallbackSlugSource;
-      if (!slug) {
-        setDashSaving(false);
-        setDashError('Dashboard ID is required (enter an ID above or include metadata.name / uid in JSON).');
-        return;
-      }
-      if (!/^[a-zA-Z0-9._-]+$/.test(slug)) {
-        setDashSaving(false);
-        setDashError('Dashboard ID can only contain letters, numbers, ".", "_", and "-".');
-        return;
-      }
-      if (!rawSpec || typeof rawSpec !== 'object' || !rawSpec.panels || !rawSpec.layouts) {
-        setDashSaving(false);
-        setDashError('JSON must contain a Perses dashboard spec with "panels" and "layouts", or a Grafana dashboard JSON.');
-        return;
-      }
-      payload = {
-        kind: 'Dashboard',
-        metadata: { name: slug, project: selectedProject },
-        spec: {
-          ...rawSpec,
-          duration: rawSpec.duration || '1h',
-          variables: Array.isArray(rawSpec.variables) ? rawSpec.variables : [],
-          display: dashDisplayName.trim()
-            ? { ...rawSpec.display, name: dashDisplayName.trim() }
-            : rawSpec.display ?? { name: slug },
-        },
-      };
-
-      unsupportedCount = unsupportedCount || countUnsupportedMigratedQueries(payload);
-      setDashSaving(true);
-      try {
-        const created = await createDashboard(selectedProject, payload);
-        const folderAttachError = await attachDashboardToSelectedFolder(selectedProject, created.metadata.name);
-        await queryClient.invalidateQueries({ queryKey: ['perses', 'dashboards', selectedProject] });
-        await queryClient.invalidateQueries({ queryKey: ['perses', 'all-dashboards'] });
-        setSelectedDashboardName(created.metadata.name);
-        setStartInEditMode(unsupportedCount > 0);
-        setViewMode('detail');
-        setCreateDashOpen(false);
-        setFeedback(
-          unsupportedCount > 0
-            ? {
-                kind: 'warning',
-                text: `Imported dashboard "${getResourceDisplayName(created)}", but ${unsupportedCount} query slot(s) need manual update in Edit mode.`,
-              }
-            : folderAttachError
-              ? {
-                  kind: 'warning',
-                  text: `Created dashboard "${getResourceDisplayName(created)}", but could not attach to folder "${selectedFolder}": ${folderAttachError}`,
-                }
-              : {
-                  kind: 'success',
-                  text: `Created dashboard "${getResourceDisplayName(created)}" in project "${selectedProject}".`,
-                },
-        );
-      } catch (err) {
-        setDashError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setDashSaving(false);
-      }
-      return;
-    }
-
-    setDashSaving(true);
-    try {
-      const created = await createDashboard(selectedProject, payload);
-      const folderAttachError = await attachDashboardToSelectedFolder(selectedProject, created.metadata.name);
-      await queryClient.invalidateQueries({ queryKey: ['perses', 'dashboards', selectedProject] });
-      await queryClient.invalidateQueries({ queryKey: ['perses', 'all-dashboards'] });
-      setSelectedDashboardName(created.metadata.name);
-      setStartInEditMode(createMode === 'blank');
-      setViewMode('detail');
-      setCreateDashOpen(false);
-      setFeedback(
-        folderAttachError
-          ? {
-              kind: 'warning',
-              text: `Created dashboard "${getResourceDisplayName(created)}", but could not attach to folder "${selectedFolder}": ${folderAttachError}`,
-            }
-          : {
-              kind: 'success',
-              text: `Created dashboard "${getResourceDisplayName(created)}" in project "${selectedProject}".`,
-            },
-      );
-    } catch (err) {
-      setDashError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDashSaving(false);
-    }
-  };
-
-  const handleDeleteDashboard = async () => {
-    if (!selectedProject || !selectedDashboardName) return;
-    setDashSaving(true);
-    setFeedback(null);
-    try {
-      const deleted = selectedDashboardName;
-      await deleteDashboard(selectedProject, deleted);
-      const affectedFolders = (allFoldersByProject[selectedProject] ?? []).filter((f) =>
-        collectFolderDashboardNames(f.spec?.items).includes(deleted),
-      );
-      if (affectedFolders.length > 0) {
-        await Promise.allSettled(
-          affectedFolders.map((f) =>
-            updateFolder(selectedProject, {
-              ...f,
-              spec: {
-                ...f.spec,
-                items: removeDashboardFromFolderItems(f.spec?.items, deleted),
-              },
-            }),
-          ),
-        );
-        await queryClient.invalidateQueries({ queryKey: ['perses', 'all-folders'] });
-        await queryClient.invalidateQueries({ queryKey: queryKeys.projectFolders(selectedProject) });
-      }
-      await queryClient.invalidateQueries({ queryKey: ['perses', 'dashboards', selectedProject] });
-      await queryClient.invalidateQueries({ queryKey: ['perses', 'all-dashboards'] });
-      setSelectedDashboardName('');
-      setDeleteDashOpen(false);
-      setViewMode('list');
-      setFeedback({ kind: 'success', text: `Deleted dashboard "${deleted}".` });
-    } catch (err) {
-      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
-      setDeleteDashOpen(false);
-    } finally {
-      setDashSaving(false);
-    }
   };
 
   const normalizedSearch = searchText.trim().toLowerCase();
@@ -1076,289 +395,148 @@ export function DashboardsView({
           canManageFolders={canManageFolders}
           canDeleteProject={canDeleteProject}
           onOpenCreateProject={() => {
-            setProjError(null);
-            setCreateProjOpen(true);
+            mutations.setProjError(null);
+            mutations.setCreateProjOpen(true);
           }}
           onOpenDeleteProject={(pName) => {
             setSelectedProject(pName);
-            setDeleteProjOpen(true);
+            mutations.setDeleteProjOpen(true);
           }}
-          onOpenCreateFolder={openCreateFolderInProject}
-          onOpenDeleteFolder={(project, folder) => setDeleteFolderTarget({ project, folder })}
-          onOpenCreateDashboard={openCreateInProject}
+          onOpenCreateFolder={mutations.openCreateFolderInProject}
+          onOpenDeleteFolder={(project, folder) => mutations.setDeleteFolderTarget({ project, folder })}
+          onOpenCreateDashboard={mutations.openCreateInProject}
           onOpenDashboardDetail={openDashboardDetail}
-          onOpenShareModal={openShareModal}
-          onExportDashboardJson={handleExportDashboardJson}
+          onOpenShareModal={sharing.openShareModal}
+          onExportDashboardJson={mutations.handleExportDashboardJson}
           onOpenDeleteDashboard={(pName, dName) => {
             setSelectedProject(pName);
             setSelectedDashboardName(dName);
-            setDeleteDashOpen(true);
+            mutations.setDeleteDashOpen(true);
           }}
           formatShortDate={formatShortDate}
         />
       ) : (
-        <>
-      {!isEmbed && (!projects || projects.length === 0) && (
-        <Card>
-          <CardContent sx={{ py: 6, textAlign: 'center' }}>
-            <Stack spacing={1.5} alignItems="center">
-              <Typography variant="subtitle1" fontWeight={700}>
-                No Perses projects exist yet
-              </Typography>
-              <Typography variant="body2" color="text.secondary">
-                Create a project to organize dashboards, project datasources, and project-scoped RBAC roles.
-              </Typography>
-              <Button
-                variant="contained"
-                startIcon={<FolderPlusOutline />}
-                onClick={() => {
-                  setProjError(null);
-                  setCreateProjOpen(true);
-                }}
-              >
-                Create first project
-              </Button>
-            </Stack>
-          </CardContent>
-        </Card>
-      )}
-
-      {dashboardsError && (
-        <Alert severity={dashboardsError instanceof ForbiddenError ? 'warning' : 'error'}>
-          {dashboardsError instanceof ForbiddenError
-            ? dashboardsError.message
-            : `Failed to load dashboards: ${dashboardsError.message}`}
-        </Alert>
-      )}
-      {activeDashboardError && (
-        <Alert severity="error">Failed to load dashboard payload: {activeDashboardError.message}</Alert>
-      )}
-
-      {(loadingDashboards || loadingActiveDashboard) && selectedProject && (
-        <Stack alignItems="center" justifyContent="center" sx={{ py: 8 }}>
-          <CircularProgress />
-        </Stack>
-      )}
-
-      {selectedProject && !loadingDashboards && dashboards && dashboards.length === 0 && (
-        <Card>
-          <CardContent sx={{ py: 6, textAlign: 'center' }}>
-            <Stack spacing={1.5} alignItems="center">
-              <Typography variant="subtitle1" fontWeight={700}>
-                Project &ldquo;{selectedProject}&rdquo; has no dashboards yet
-              </Typography>
-              <Typography variant="body2" color="text.secondary">
-                Create a blank dashboard, clone an existing one, or import Perses dashboard JSON.
-              </Typography>
-              <Button variant="contained" startIcon={<Plus />} onClick={openCreateDashboardModal}>
-                Create dashboard
-              </Button>
-            </Stack>
-          </CardContent>
-        </Card>
-      )}
-
-      {displayedDashboard && (
-        <Box
-          sx={{
-            flex: 1,
-            minHeight: 0,
-            // Fix upstream @perses-dev/dashboards@0.55.1 PanelActions layout bug where
-            // hovering sets --panel-hover: block and OverflowMenu renders a block Box
-            // with background.default, forcing a line break inside the panel header.
-            '& .MuiCard-root:hover': {
-              '--panel-hover': 'inline-flex',
-            },
-            '& .MuiCardHeader-root .MuiBox-root:has(> .show-actions)': {
-              display: 'inline-flex',
-              alignItems: 'center',
-              background: 'transparent',
-            },
-            // Avoid double outer/inner horizontal padding when App.tsx <main> already applies outer padding
-            ...(!isEmbed && !isFullscreen
-              ? {
-                  '& [data-testid="dashboard-toolbar"] > .MuiBox-root': {
-                    px: 0,
-                  },
-                  '& [data-testid="dashboard-toolbar"] > .MuiBox-root:first-of-type': {
-                    pt: 0,
-                  },
-                  '& [data-testid="dashboard-toolbar"] + .MuiBox-root': {
-                    px: 0,
-                  },
-                }
-              : {}),
-            // In embed mode:
-            // - ?bare=1 hides the entire DashboardToolbar so only the chart/dashboard renders.
-            // - Standard embed hides the title + Edit button row and any empty variable bar
-            //   while keeping TimeRangeControls, refresh, download, and active variable filters.
-            ...(isEmbed && embedBare
-              ? {
-                  '& [data-testid="dashboard-toolbar"]': {
-                    display: 'none',
-                  },
-                }
-              : isEmbed
-                ? {
-                    '& [data-testid="dashboard-toolbar"] > .MuiBox-root:first-of-type': {
-                      display: 'none',
-                    },
-                    '& [data-testid="dashboard-toolbar"] > .MuiBox-root:last-of-type > .MuiBox-root:first-of-type:not(:has(input, button, [role="combobox"]))': {
-                      display: 'none',
-                    },
-                  }
-                : {}),
+        <DashboardDetailPanel
+          isEmbed={isEmbed}
+          isFullscreen={isFullscreen}
+          embedPanelKey={embedPanelKey}
+          embedBare={embedBare}
+          workspaceScopeKey={workspaceScopeKey}
+          projects={projects}
+          selectedProject={selectedProject}
+          dashboards={dashboards}
+          loadingDashboards={loadingDashboards}
+          dashboardsError={dashboardsError}
+          loadingActiveDashboard={loadingActiveDashboard}
+          activeDashboardError={activeDashboardError}
+          displayedDashboard={displayedDashboard}
+          userPreferenceTimezone={userPreferenceTimezone}
+          startInEditMode={startInEditMode}
+          canManageDashboards={canManageDashboards}
+          onOpenCreateProject={() => {
+            mutations.setProjError(null);
+            mutations.setCreateProjOpen(true);
           }}
-        >
-          <ErrorBoundary FallbackComponent={ErrorAlert}>
-            <ViewDashboard
-              key={`${displayedDashboard.metadata.project}/${displayedDashboard.metadata.name}/${embedPanelKey}/${workspaceScopeKey || 'default'}`}
-                    dashboardResource={displayedDashboard}
-                    datasourceApi={datasourceApi}
-                    userPreferenceTimezone={userPreferenceTimezone}
-                    dashboardTitleComponent={
-                      isEmbed ? undefined : (
-                        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-                          {!isFullscreen && (
-                            <Button
-                              size="small"
-                              variant="outlined"
-                              startIcon={<ArrowLeft />}
-                              onClick={() => {
-                                setStartInEditMode(false);
-                                setViewMode('list');
-                              }}
-                            >
-                              All Dashboards
-                            </Button>
-                          )}
-                          <Typography variant="subtitle1" fontWeight={700} noWrap>
-                            {selectedProject} / {getResourceDisplayName(displayedDashboard)}
-                          </Typography>
-                          {!isFullscreen && (
-                            <Button
-                              size="small"
-                              variant="outlined"
-                              startIcon={<ShareVariantOutline fontSize="small" />}
-                              onClick={() => openShareModal(selectedProject, displayedDashboard)}
-                            >
-                              Share
-                            </Button>
-                          )}
-                          {onToggleFullscreen && (
-                            <Button
-                              size="small"
-                              variant="outlined"
-                              startIcon={isFullscreen ? <FullscreenExit fontSize="small" /> : <Fullscreen fontSize="small" />}
-                              onClick={onToggleFullscreen}
-                            >
-                              {isFullscreen ? 'Exit Fullscreen (Esc)' : 'Fullscreen'}
-                            </Button>
-                          )}
-                        </Stack>
-                      )
-                    }
-                    isInitialVariableSticky={!isEmbed}
-                    isAnnotationEnabled={!isEmbed}
-                    isReadonly={isEmbed || !canManageDashboards(selectedProject)}
-                    isEditing={isEmbed || !canManageDashboards(selectedProject) ? false : startInEditMode}
-                    isVariableEnabled={!isEmbed || !embedPanelKey}
-                    isDatasourceEnabled={!isEmbed}
-                    onSave={handleSaveDashboard}
-                  />
-          </ErrorBoundary>
-        </Box>
-      )}
-        </>
+          onOpenCreateDashboard={mutations.openCreateDashboardModal}
+          onBackToList={() => {
+            setStartInEditMode(false);
+            setViewMode('list');
+          }}
+          onOpenShareModal={sharing.openShareModal}
+          onToggleFullscreen={onToggleFullscreen}
+          onSaveDashboard={mutations.handleSaveDashboard}
+        />
       )}
 
       <DashboardDialogs
-        createProjOpen={createProjOpen}
-        onCloseCreateProj={() => setCreateProjOpen(false)}
-        onCreateProject={handleCreateProject}
-        projError={projError}
-        projName={projName}
-        onChangeProjName={setProjName}
-        projDisplayName={projDisplayName}
-        onChangeProjDisplayName={setProjDisplayName}
-        projSaving={projSaving}
-        deleteProjOpen={deleteProjOpen}
-        onCloseDeleteProj={() => setDeleteProjOpen(false)}
-        onDeleteProject={handleDeleteProject}
+        createProjOpen={mutations.createProjOpen}
+        onCloseCreateProj={() => mutations.setCreateProjOpen(false)}
+        onCreateProject={mutations.handleCreateProject}
+        projError={mutations.projError}
+        projName={mutations.projName}
+        onChangeProjName={mutations.setProjName}
+        projDisplayName={mutations.projDisplayName}
+        onChangeProjDisplayName={mutations.setProjDisplayName}
+        projSaving={mutations.projSaving}
+        deleteProjOpen={mutations.deleteProjOpen}
+        onCloseDeleteProj={() => mutations.setDeleteProjOpen(false)}
+        onDeleteProject={mutations.handleDeleteProject}
         selectedProject={selectedProject}
-        createDashOpen={createDashOpen}
-        onCloseCreateDash={() => setCreateDashOpen(false)}
-        onCreateDashboard={handleCreateDashboard}
-        createMode={createMode}
-        onChangeCreateMode={setCreateMode}
-        dashError={dashError}
-        onClearDashError={() => setDashError(null)}
-        dashName={dashName}
-        onChangeDashName={setDashName}
-        dashDisplayName={dashDisplayName}
-        onChangeDashDisplayName={setDashDisplayName}
+        createDashOpen={mutations.createDashOpen}
+        onCloseCreateDash={() => mutations.setCreateDashOpen(false)}
+        onCreateDashboard={mutations.handleCreateDashboard}
+        createMode={mutations.createMode}
+        onChangeCreateMode={mutations.setCreateMode}
+        dashError={mutations.dashError}
+        onClearDashError={() => mutations.setDashError(null)}
+        dashName={mutations.dashName}
+        onChangeDashName={mutations.setDashName}
+        dashDisplayName={mutations.dashDisplayName}
+        onChangeDashDisplayName={mutations.setDashDisplayName}
         projects={projects ?? []}
-        cloneSourceProject={cloneSourceProject}
-        onChangeCloneSourceProject={setCloneSourceProject}
-        cloneSourceDashboard={cloneSourceDashboard}
-        onChangeCloneSourceDashboard={setCloneSourceDashboard}
-        cloneProjectDashboards={cloneProjectDashboards}
-        detectedImportFormat={detectedImportFormat}
-        onImportFile={handleImportFile}
-        migratingGrafana={migratingGrafana}
-        onPreviewMigrateGrafana={() => void handlePreviewMigrateGrafana()}
-        importJsonText={importJsonText}
-        onChangeImportJsonText={setImportJsonText}
-        useDefaultDatasource={useDefaultDatasource}
-        onChangeUseDefaultDatasource={setUseDefaultDatasource}
-        dashSaving={dashSaving}
-        deleteDashOpen={deleteDashOpen}
-        onCloseDeleteDash={() => setDeleteDashOpen(false)}
-        onDeleteDashboard={handleDeleteDashboard}
+        cloneSourceProject={mutations.cloneSourceProject}
+        onChangeCloneSourceProject={mutations.setCloneSourceProject}
+        cloneSourceDashboard={mutations.cloneSourceDashboard}
+        onChangeCloneSourceDashboard={mutations.setCloneSourceDashboard}
+        cloneProjectDashboards={mutations.cloneProjectDashboards}
+        detectedImportFormat={mutations.detectedImportFormat}
+        onImportFile={mutations.handleImportFile}
+        migratingGrafana={mutations.migratingGrafana}
+        onPreviewMigrateGrafana={() => void mutations.handlePreviewMigrateGrafana()}
+        importJsonText={mutations.importJsonText}
+        onChangeImportJsonText={mutations.setImportJsonText}
+        useDefaultDatasource={mutations.useDefaultDatasource}
+        onChangeUseDefaultDatasource={mutations.setUseDefaultDatasource}
+        dashSaving={mutations.dashSaving}
+        deleteDashOpen={mutations.deleteDashOpen}
+        onCloseDeleteDash={() => mutations.setDeleteDashOpen(false)}
+        onDeleteDashboard={mutations.handleDeleteDashboard}
         selectedDashboardName={selectedDashboardName}
         projectFolders={allFoldersByProject[selectedProject] ?? []}
-        selectedFolder={selectedFolder}
-        onChangeSelectedFolder={canManageFolders(selectedProject) ? setSelectedFolder : undefined}
-        createFolderOpen={createFolderOpen}
-        onCloseCreateFolder={() => setCreateFolderOpen(false)}
-        onCreateFolder={handleCreateFolder}
-        folderError={folderError}
-        folderName={folderName}
-        onChangeFolderName={setFolderName}
-        folderDisplayName={folderDisplayName}
-        onChangeFolderDisplayName={setFolderDisplayName}
-        folderSaving={folderSaving}
-        deleteFolderTarget={deleteFolderTarget}
-        onCloseDeleteFolder={() => setDeleteFolderTarget(null)}
-        onDeleteFolder={handleDeleteFolder}
-        shareTarget={shareTarget}
+        selectedFolder={mutations.selectedFolder}
+        onChangeSelectedFolder={canManageFolders(selectedProject) ? mutations.setSelectedFolder : undefined}
+        createFolderOpen={mutations.createFolderOpen}
+        onCloseCreateFolder={() => mutations.setCreateFolderOpen(false)}
+        onCreateFolder={mutations.handleCreateFolder}
+        folderError={mutations.folderError}
+        folderName={mutations.folderName}
+        onChangeFolderName={mutations.setFolderName}
+        folderDisplayName={mutations.folderDisplayName}
+        onChangeFolderDisplayName={mutations.setFolderDisplayName}
+        folderSaving={mutations.folderSaving}
+        deleteFolderTarget={mutations.deleteFolderTarget}
+        onCloseDeleteFolder={() => mutations.setDeleteFolderTarget(null)}
+        onDeleteFolder={mutations.handleDeleteFolder}
+        shareTarget={sharing.shareTarget}
         onCloseShare={() => {
-          setShareTarget(null);
-          setCreatedShareToken(null);
+          sharing.setShareTarget(null);
+          sharing.setCreatedShareToken(null);
         }}
-        shareScope={shareScope}
-        onChangeShareScope={setShareScope}
-        sharePanelKey={sharePanelKey}
-        onChangeSharePanelKey={setSharePanelKey}
-        shareVisibility={shareVisibility}
-        onChangeShareVisibility={setShareVisibility}
-        shareBare={shareBare}
-        onChangeShareBare={setShareBare}
-        shareCopied={shareCopied}
-        onSetShareCopied={setShareCopied}
+        shareScope={sharing.shareScope}
+        onChangeShareScope={sharing.setShareScope}
+        sharePanelKey={sharing.sharePanelKey}
+        onChangeSharePanelKey={sharing.setSharePanelKey}
+        shareVisibility={sharing.shareVisibility}
+        onChangeShareVisibility={sharing.setShareVisibility}
+        shareBare={sharing.shareBare}
+        onChangeShareBare={sharing.setShareBare}
+        shareCopied={sharing.shareCopied}
+        onSetShareCopied={sharing.setShareCopied}
         isSiteAdmin={isSiteAdmin}
         workspaceIsolationEnabled={workspaceIsolationEnabled}
         availableNamespaces={availableNamespaces}
-        shareNamespaceScope={shareNamespaceScope}
-        onChangeShareNamespaceScope={setShareNamespaceScope}
-        activePublicShare={activePublicShare}
+        shareNamespaceScope={sharing.shareNamespaceScope}
+        onChangeShareNamespaceScope={sharing.setShareNamespaceScope}
+        activePublicShare={sharing.activePublicShare}
         createdShareToken={
-          activePublicShare && createdShareToken?.id === activePublicShare.id ? createdShareToken.token : null
+          sharing.activePublicShare && sharing.createdShareToken?.id === sharing.activePublicShare.id
+            ? sharing.createdShareToken.token
+            : null
         }
-        shareSaving={shareSaving}
-        shareError={shareError}
-        onPublishPublicShare={() => void handlePublishPublicShare()}
-        onRevokePublicShare={() => void handleRevokePublicShare()}
+        shareSaving={sharing.shareSaving}
+        shareError={sharing.shareError}
+        onPublishPublicShare={() => void sharing.handlePublishPublicShare()}
+        onRevokePublicShare={() => void sharing.handleRevokePublicShare()}
       />
     </Stack>
   );
