@@ -73,8 +73,20 @@ export function parseNumericSample(sample: PrometheusVectorSample | undefined): 
   return Number.isFinite(val) ? val : null;
 }
 
-export function resolveSampleNode(metric: Record<string, string>): string {
-  return metric.node || metric.nodename || metric.Hostname || metric.instance?.split(':')[0] || '';
+export interface NodeResolutionMaps {
+  ipToNode?: ReadonlyMap<string, string>;
+  instanceToNode?: ReadonlyMap<string, string>;
+  podIpToNode?: ReadonlyMap<string, string>;
+}
+
+export function resolveSampleNode(metric: Record<string, string>, maps?: NodeResolutionMaps): string {
+  const direct = metric.node || metric.nodename || metric.Hostname;
+  if (direct) return direct;
+
+  const ip = metric.instance?.split(':')[0] || '';
+  if (!ip) return '';
+
+  return maps?.ipToNode?.get(ip) || maps?.instanceToNode?.get(ip) || maps?.podIpToNode?.get(ip) || ip;
 }
 
 function settledValue(result: PromiseSettledResult<PrometheusVectorSample[]>): PrometheusVectorSample[] {
@@ -83,7 +95,7 @@ function settledValue(result: PromiseSettledResult<PrometheusVectorSample[]>): P
 
 export async function fetchLiveClusterHosts(target: DatasourceTarget | string): Promise<LiveHostRecord[]> {
   const results = await Promise.allSettled([
-    queryPrometheusInstant('{__name__=~"kube_node_info|kube_node_role"}', target),
+    queryPrometheusInstant('{__name__=~"kube_node_info|kube_node_role|kube_pod_info"}', target),
     queryPrometheusInstant(
       '{__name__=~"node_uname_info|node_memory_MemTotal_bytes|DCGM_FI_DEV_GPU_UTIL|DCGM_FI_DEV_GPU_TEMP"}',
       target,
@@ -123,10 +135,36 @@ export async function fetchLiveClusterHosts(target: DatasourceTarget | string): 
 
   const kubeNodeInfo = kubeNodeCombined.filter((s) => s.metric.__name__ === 'kube_node_info');
   const kubeNodeRoles = kubeNodeCombined.filter((s) => s.metric.__name__ === 'kube_node_role');
+  const kubePodInfo = kubeNodeCombined.filter((s) => s.metric.__name__ === 'kube_pod_info');
   const unameInfo = nodeAndGpuGauges.filter((s) => s.metric.__name__ === 'node_uname_info');
   const memTotal = nodeAndGpuGauges.filter((s) => s.metric.__name__ === 'node_memory_MemTotal_bytes');
   const gpuUtil = nodeAndGpuGauges.filter((s) => s.metric.__name__ === 'DCGM_FI_DEV_GPU_UTIL');
   const gpuTemp = nodeAndGpuGauges.filter((s) => s.metric.__name__ === 'DCGM_FI_DEV_GPU_TEMP');
+
+  const ipToNode = new Map<string, string>();
+  for (const s of kubeNodeInfo) {
+    if (s.metric.internal_ip && s.metric.node) {
+      ipToNode.set(s.metric.internal_ip, s.metric.node);
+    }
+  }
+
+  const instanceToNode = new Map<string, string>();
+  for (const s of unameInfo) {
+    const ip = s.metric.instance?.split(':')[0];
+    const nodename = s.metric.node || s.metric.nodename;
+    if (ip && nodename) {
+      instanceToNode.set(ip, nodename);
+    }
+  }
+
+  const podIpToNode = new Map<string, string>();
+  for (const s of kubePodInfo) {
+    if (s.metric.pod_ip && s.metric.node) {
+      podIpToNode.set(s.metric.pod_ip, s.metric.node);
+    }
+  }
+
+  const nodeMaps: NodeResolutionMaps = { ipToNode, instanceToNode, podIpToNode };
 
   const map = new Map<string, LiveHostRecord>();
 
@@ -178,7 +216,7 @@ export async function fetchLiveClusterHosts(target: DatasourceTarget | string): 
   }
 
   for (const s of unameInfo) {
-    const name = resolveSampleNode(s.metric);
+    const name = resolveSampleNode(s.metric, nodeMaps);
     if (!name) continue;
     const host = ensureHost(name);
     host.os = (s.metric.sysname || 'linux').toLowerCase();
@@ -190,35 +228,35 @@ export async function fetchLiveClusterHosts(target: DatasourceTarget | string): 
   }
 
   for (const s of cpuCores) {
-    const name = resolveSampleNode(s.metric);
+    const name = resolveSampleNode(s.metric, nodeMaps);
     const val = parseNumericSample(s);
     if (!name || val === null) continue;
     ensureHost(name).cores = Math.round(val);
   }
 
   for (const s of cpuUsage) {
-    const name = resolveSampleNode(s.metric);
+    const name = resolveSampleNode(s.metric, nodeMaps);
     const val = parseNumericSample(s);
     if (!name || val === null) continue;
     ensureHost(name).cpuPct = Math.max(0, Math.min(100, val));
   }
 
   for (const s of memUsage) {
-    const name = resolveSampleNode(s.metric);
+    const name = resolveSampleNode(s.metric, nodeMaps);
     const val = parseNumericSample(s);
     if (!name || val === null) continue;
     ensureHost(name).memoryPct = Math.max(0, Math.min(100, val));
   }
 
   for (const s of memTotal) {
-    const name = resolveSampleNode(s.metric);
+    const name = resolveSampleNode(s.metric, nodeMaps);
     const val = parseNumericSample(s);
     if (!name || val === null) continue;
     ensureHost(name).memoryTotalBytes = val;
   }
 
   for (const s of uptimeSamples) {
-    const name = resolveSampleNode(s.metric);
+    const name = resolveSampleNode(s.metric, nodeMaps);
     const val = parseNumericSample(s);
     if (!name || val === null) continue;
     ensureHost(name).uptimeSeconds = val;
@@ -229,7 +267,7 @@ export async function fetchLiveClusterHosts(target: DatasourceTarget | string): 
     const job = (s.metric.job || '').toLowerCase();
     const isNodeJob = job.includes('node') || job.includes('host') || job.includes('unix');
     if (!isNodeJob) continue;
-    const name = resolveSampleNode(s.metric);
+    const name = resolveSampleNode(s.metric, nodeMaps);
     const val = parseNumericSample(s);
     if (!name || val === null) continue;
     ensureHost(name).online = val === 1;
@@ -237,7 +275,7 @@ export async function fetchLiveClusterHosts(target: DatasourceTarget | string): 
 
   const tempByKey = new Map<string, number>();
   for (const s of gpuTemp) {
-    const name = resolveSampleNode(s.metric);
+    const name = resolveSampleNode(s.metric, nodeMaps);
     const val = parseNumericSample(s);
     if (!name || val === null) continue;
     const key = `${name}::${s.metric.gpu || s.metric.UUID || '0'}`;
@@ -245,7 +283,7 @@ export async function fetchLiveClusterHosts(target: DatasourceTarget | string): 
   }
 
   for (const s of gpuUtil) {
-    const name = resolveSampleNode(s.metric);
+    const name = resolveSampleNode(s.metric, nodeMaps);
     if (!name) continue;
     const host = ensureHost(name);
     const key = `${name}::${s.metric.gpu || s.metric.UUID || '0'}`;
