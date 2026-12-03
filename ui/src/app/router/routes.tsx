@@ -1,13 +1,16 @@
-import { ErrorAlert, ErrorBoundary } from '@perses-dev/components';
 import React, { Suspense, lazy } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 
+import { AppErrorBoundary } from '@/components/ui/AppErrorBoundary';
 import { ViewForbiddenState, ViewLoadingState } from '@/components/ui/ViewStates';
 import type { PersesFrontendConfig, PersesHealthResponse } from '@/lib/api/auth';
 import type { SiteBrandingConfig } from '@/lib/api/branding';
 import type { UiCapabilities } from '@/lib/api/rbac';
 import type { RoleViewPermissionsConfig } from '@/lib/api/viewPermissions';
 
+const PersesRuntimeBoundary = lazy(() =>
+  import('@/app/perses/PersesRuntimeBoundary').then((m) => ({ default: m.PersesRuntimeBoundary })),
+);
 const DashboardsView = lazy(() =>
   import('@/features/dashboards/DashboardsView').then((m) => ({ default: m.DashboardsView })),
 );
@@ -44,11 +47,11 @@ const SystemAboutView = lazy(() =>
 
 export function RouteView({ children }: { children: React.ReactNode }) {
   return (
-    <ErrorBoundary FallbackComponent={ErrorAlert}>
+    <AppErrorBoundary>
       <Suspense fallback={<ViewLoadingState message="Loading view..." minHeight={320} />}>
         {children}
       </Suspense>
-    </ErrorBoundary>
+    </AppErrorBoundary>
   );
 }
 
@@ -61,7 +64,9 @@ export function EmbedDashboardRoute({
 }) {
   return (
     <RouteView>
-      <DashboardsView isEmbed={true} isFullscreen={isFullscreen} onToggleFullscreen={onToggleFullscreen} />
+      <PersesRuntimeBoundary>
+        <DashboardsView isEmbed={true} isFullscreen={isFullscreen} onToggleFullscreen={onToggleFullscreen} />
+      </PersesRuntimeBoundary>
     </RouteView>
   );
 }
@@ -115,20 +120,22 @@ export function AppRoutes({
         path="/dashboards/*"
         element={
           <RouteView>
-            <DashboardsView
-              isEmbed={false}
-              isFullscreen={isFullscreen}
-              onToggleFullscreen={onToggleFullscreen}
-              defaultProject={workspaceContext.project || undefined}
-              workspaceScopeKey={workspaceScopeKey}
-              canCreateProject={capabilities.canCreateProject}
-              canDeleteProject={capabilities.canDeleteProject}
-              canManageDashboards={capabilities.canManageDashboards}
-              canManageFolders={capabilities.canManageFolders}
-              isSiteAdmin={isSiteAdmin}
-              workspaceIsolationEnabled={workspaceIsolationEnabled}
-              availableNamespaces={availableNamespaces}
-            />
+            <PersesRuntimeBoundary>
+              <DashboardsView
+                isEmbed={false}
+                isFullscreen={isFullscreen}
+                onToggleFullscreen={onToggleFullscreen}
+                defaultProject={workspaceContext.project || undefined}
+                workspaceScopeKey={workspaceScopeKey}
+                canCreateProject={capabilities.canCreateProject}
+                canDeleteProject={capabilities.canDeleteProject}
+                canManageDashboards={capabilities.canManageDashboards}
+                canManageFolders={capabilities.canManageFolders}
+                isSiteAdmin={isSiteAdmin}
+                workspaceIsolationEnabled={workspaceIsolationEnabled}
+                availableNamespaces={availableNamespaces}
+              />
+            </PersesRuntimeBoundary>
           </RouteView>
         }
       />
@@ -136,10 +143,12 @@ export function AppRoutes({
         path="/explore/metrics/*"
         element={
           <RouteView>
-            <ExploreView
-              defaultProject={workspaceContext.project || undefined}
-              workspaceScopeKey={workspaceScopeKey}
-            />
+            <PersesRuntimeBoundary>
+              <ExploreView
+                defaultProject={workspaceContext.project || undefined}
+                workspaceScopeKey={workspaceScopeKey}
+              />
+            </PersesRuntimeBoundary>
           </RouteView>
         }
       />
@@ -166,10 +175,12 @@ export function AppRoutes({
         path="/explore/*"
         element={
           <RouteView>
-            <ExploreView
-              defaultProject={workspaceContext.project || undefined}
-              workspaceScopeKey={workspaceScopeKey}
-            />
+            <PersesRuntimeBoundary>
+              <ExploreView
+                defaultProject={workspaceContext.project || undefined}
+                workspaceScopeKey={workspaceScopeKey}
+              />
+            </PersesRuntimeBoundary>
           </RouteView>
         }
       />

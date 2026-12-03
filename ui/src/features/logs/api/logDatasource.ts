@@ -54,7 +54,7 @@ export interface LiveTailHandle {
 export interface LogDatasourceAdapter {
   readonly id: string;
   readonly name: string;
-  readonly providerKind: 'victorialogs' | 'logging-operator' | 'otlp' | 'custom';
+  readonly providerKind: 'victorialogs' | 'otlp' | 'custom';
   queryLogs(params: LogQueryParams): Promise<LogQueryResult>;
   startLiveTail(options: LiveTailOptions): LiveTailHandle;
 }

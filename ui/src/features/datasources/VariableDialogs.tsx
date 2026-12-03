@@ -17,9 +17,9 @@ import {
   Typography,
 } from '@mui/material';
 import type { GlobalVariableResource, ProjectResource, VariableResource } from '@perses-dev/client';
-import { getResourceDisplayName } from '@perses-dev/components';
 import React from 'react';
 
+import { getResourceDisplayName } from '@/lib/api/http';
 import type { VariableFormInput, VariableKindOption } from '@/lib/api/variables';
 
 export type UnifiedVariableItem =

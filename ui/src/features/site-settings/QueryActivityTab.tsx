@@ -29,12 +29,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { datasourceTargetKey, useDatasourceTargets } from '@/lib/api/datasources';
-import { type VictoriaLogsQueryResult, escapeLogsQLValue, queryVictoriaLogs } from '@/lib/api/logs';
+import { escapeLogsQLValue, queryVictoriaLogs } from '@/lib/api/logs';
 import { queryKeys } from '@/lib/api/queryKeys';
 import {
   QUERY_ACTIVITY_WINDOWS,
+  type QueryActivitySummary,
   type QueryActivityWindow,
-  aggregateQueryActivity,
+  buildQueryActivityFromStats,
 } from './queryActivity';
 
 function formatLatency(ms: number | null): string {
@@ -74,19 +75,60 @@ export function QueryActivityTab() {
   );
 
   const {
-    data: logsResult,
+    data: summaryData,
     isLoading,
     isFetching,
     error,
     refetch,
-  } = useQuery<VictoriaLogsQueryResult, Error>({
+  } = useQuery<QueryActivitySummary, Error>({
     queryKey: [...queryKeys.queryActivity(selectedTargetKey, windowId), refreshNonce],
-    queryFn: ({ signal }) => {
+    queryFn: async ({ signal }) => {
       const end = new Date();
       const start = new Date(end.getTime() - windowConfig.minutes * 60 * 1000);
-      return queryVictoriaLogs('audit_type:="perses_api"', 2000, start.toISOString(), end.toISOString(), activeTarget!, {
-        sortDesc: true,
-        signal,
+      const startIso = start.toISOString();
+      const endIso = end.toISOString();
+      const target = activeTarget!;
+
+      const [overviewRes, actorsRes, shapesRes, failedRes] = await Promise.all([
+        queryVictoriaLogs(
+          'audit_type:="perses_api" | stats count() as total, count() if (status:>=400) as errors, count_uniq(actor) as actors, quantile(0.5, request_time) as p50_s, quantile(0.95, request_time) as p95_s',
+          10,
+          startIso,
+          endIso,
+          target,
+          { sortDesc: false, signal },
+        ),
+        queryVictoriaLogs(
+          'audit_type:="perses_api" | stats by (actor) count() as count, count() if (status:>=400) as error_count, avg(request_time) as avg_s | sort by (count desc) limit 25',
+          25,
+          startIso,
+          endIso,
+          target,
+          { sortDesc: false, signal },
+        ),
+        queryVictoriaLogs(
+          'audit_type:="perses_api" | stats by (method, uri) count() as count, count() if (status:>=400) as error_count, quantile(0.95, request_time) as p95_s | sort by (count desc) limit 200',
+          200,
+          startIso,
+          endIso,
+          target,
+          { sortDesc: false, signal },
+        ),
+        queryVictoriaLogs(
+          'audit_type:="perses_api" AND status:>=400 | sort by (_time desc) limit 50',
+          50,
+          startIso,
+          endIso,
+          target,
+          { sortDesc: true, signal },
+        ),
+      ]);
+
+      return buildQueryActivityFromStats({
+        overviewRows: overviewRes.entries,
+        actorRows: actorsRes.entries,
+        shapeRows: shapesRes.entries,
+        failedEntries: failedRes.entries,
       });
     },
     enabled: Boolean(activeTarget),
@@ -94,8 +136,10 @@ export function QueryActivityTab() {
   });
 
   const summary = useMemo(
-    () => aggregateQueryActivity(logsResult?.entries ?? []),
-    [logsResult?.entries],
+    () =>
+      summaryData ??
+      buildQueryActivityFromStats({ overviewRows: [], actorRows: [], shapeRows: [], failedEntries: [] }),
+    [summaryData],
   );
 
   const openInLogs = (query: string) => {
@@ -151,8 +195,8 @@ export function QueryActivityTab() {
                 Query Activity &amp; Audit Analytics
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                Client-side aggregation of <code>audit_type:=&quot;perses_api&quot;</code> gateway audit logs (up to
-                2,000 most recent events in window).
+                Server-side VictoriaLogs <code>| stats</code> aggregation of <code>audit_type:=&quot;perses_api&quot;</code>{' '}
+                gateway audit logs.
               </Typography>
             </Box>
 
@@ -263,7 +307,7 @@ export function QueryActivityTab() {
                   {summary.totalQueries.toLocaleString()}
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
-                  {logsResult?.durationMs !== undefined ? `Fetched in ${logsResult.durationMs}ms` : windowConfig.label}
+                  {windowConfig.label}
                 </Typography>
               </CardContent>
             </Card>

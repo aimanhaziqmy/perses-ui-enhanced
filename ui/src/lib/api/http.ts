@@ -1,7 +1,46 @@
 import type { GlobalVariableResource } from '@perses-dev/client';
-import { FetchError, UserFriendlyError, buildProxyUrl } from '@perses-dev/client';
 
 import { getRequestedWorkspaceHeaderValue } from '@/lib/api/workspace';
+
+export class UserFriendlyError extends Error {
+  statusCode: number;
+
+  constructor(message: string, statusCode = 500) {
+    super(message);
+    this.name = 'UserFriendlyError';
+    this.statusCode = statusCode;
+    Object.setPrototypeOf(this, UserFriendlyError.prototype);
+  }
+}
+
+export class FetchError extends UserFriendlyError {
+  response: Response;
+
+  constructor(response: Response) {
+    super(`HTTP ${response.status} ${response.statusText || 'Request failed'}`, response.status);
+    this.name = 'FetchError';
+    this.response = response;
+    Object.setPrototypeOf(this, FetchError.prototype);
+  }
+}
+
+export function buildProxyUrl(params: { project?: string; dashboard?: string; name?: string }): string {
+  const safeName = encodeURIComponent(params.name ?? '');
+  if (params.project && params.dashboard) {
+    return `/proxy/projects/${encodeURIComponent(params.project)}/dashboards/${encodeURIComponent(params.dashboard)}/datasources/${safeName}`;
+  }
+  if (params.project) {
+    return `/proxy/projects/${encodeURIComponent(params.project)}/datasources/${safeName}`;
+  }
+  return `/proxy/globaldatasources/${safeName}`;
+}
+
+export function getResourceDisplayName(resource: {
+  metadata: { name: string };
+  spec?: { display?: { name?: string } };
+}): string {
+  return resource.spec?.display?.name || resource.metadata.name;
+}
 
 export class UnauthorizedError extends UserFriendlyError {
   constructor(message = 'Authentication required') {
@@ -21,7 +60,8 @@ export class ForbiddenError extends UserFriendlyError {
 
 const nativeFetch = globalThis.fetch.bind(globalThis);
 let refreshInFlight: Promise<boolean> | null = null;
-let proxyInterceptorInstalled = false;
+let scopedProxyInterceptorCount = 0;
+let previousGlobalFetch: typeof globalThis.fetch | null = null;
 let activePublicShareToken: string | null = null;
 const sessionExpiredListeners = new Set<() => void>();
 
@@ -47,10 +87,31 @@ export function getActivePublicShareToken(): string | null {
   return activePublicShareToken;
 }
 
-export function installGlobalProxyFetchInterceptor(): void {
-  if (proxyInterceptorInstalled || typeof globalThis.fetch !== 'function') return;
-  proxyInterceptorInstalled = true;
-  globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => persesFetchFn(input, init);
+/**
+ * Scopes globalThis.fetch interception to the lifetime of <PersesRuntimeBoundary>
+ * so Module Federation remote plugins inherit auth refresh, share-token, and
+ * workspace headers without polluting global startup on non-Perses routes.
+ */
+export function acquireScopedProxyFetchInterceptor(): () => void {
+  if (typeof globalThis.fetch !== 'function') {
+    return () => {};
+  }
+  if (scopedProxyInterceptorCount === 0) {
+    previousGlobalFetch = globalThis.fetch;
+    globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => persesFetchFn(input, init);
+  }
+  scopedProxyInterceptorCount += 1;
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    scopedProxyInterceptorCount = Math.max(0, scopedProxyInterceptorCount - 1);
+    if (scopedProxyInterceptorCount === 0 && previousGlobalFetch) {
+      globalThis.fetch = previousGlobalFetch;
+      previousGlobalFetch = null;
+    }
+  };
 }
 
 export async function refreshAuthSession(): Promise<boolean> {

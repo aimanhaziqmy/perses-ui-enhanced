@@ -7,8 +7,6 @@ import {
   CircularProgress,
   FormControl,
   IconButton,
-  ListSubheader,
-  Menu,
   MenuItem,
   Select,
   Stack,
@@ -28,7 +26,6 @@ import { useTheme } from '@mui/material/styles';
 import AlertCircle from 'mdi-material-ui/AlertCircle';
 import CheckCircle from 'mdi-material-ui/CheckCircle';
 import DeleteOutline from 'mdi-material-ui/DeleteOutline';
-import Download from 'mdi-material-ui/Download';
 import MinusCircleOutline from 'mdi-material-ui/MinusCircleOutline';
 import PencilOutline from 'mdi-material-ui/PencilOutline';
 import Plus from 'mdi-material-ui/Plus';
@@ -38,10 +35,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { getCurrentPersesUsername } from '@/lib/api/auth';
-import { datasourceTargetKey, useDatasourceTargets } from '@/lib/api/datasources';
+import { useDatasourceTargets } from '@/lib/api/datasources';
 import { ForbiddenError } from '@/lib/api/http';
-import type { VictoriaLogsQueryResult } from '@/lib/api/logs';
-import { queryVictoriaLogs } from '@/lib/api/logs';
 import { queryKeys } from '@/lib/api/queryKeys';
 import type { AlertRuleDefinition, LiveAlertRuleEvaluation } from './api/alerts';
 import {
@@ -50,10 +45,9 @@ import {
   fetchAlertRulesConfig,
   saveAlertRulesConfig,
 } from './api/alerts';
-import type { ExportFormat } from '@/lib/export/exportRecords';
-import { exportRecordsToFile } from '@/lib/export/exportRecords';
 import { AlertRuleDialogs, type RuleFormState } from './AlertRuleDialogs';
 import { BackendAlertsPanel } from './BackendAlertsPanel';
+import { ClusterEventsTab } from './ClusterEventsTab';
 import { CollapsibleSidebarCard } from '@/components/ui/CollapsibleSidebarCard';
 
 const SUGGESTED_GROUPS = ['Core Infrastructure', 'GPU & AI Compute', 'Workloads', 'Storage', 'Observability', 'Custom'];
@@ -110,30 +104,9 @@ export function AlertRulesView({
   const [page, setPage] = useState<number>(0);
   const [rowsPerPage, setRowsPerPage] = useState<number>(10);
 
-  const [eventsQuery, setEventsQuery] = useState<string>('stream:="k8s_events"');
-  const [selectedVlKey, setSelectedVlKey] = useState<string>('');
-  const [eventsExportAnchorEl, setEventsExportAnchorEl] = useState<HTMLElement | null>(null);
-  const [exportingEvents, setExportingEvents] = useState(false);
-
   const { targets: allTargets, isLoading: loadingTargets } = useDatasourceTargets();
   const promTargets = useMemo(() => allTargets.filter((t) => t.pluginKind === 'PrometheusDatasource'), [allTargets]);
   const vlTargets = useMemo(() => allTargets.filter((t) => t.pluginKind === 'VictoriaLogsDatasource'), [allTargets]);
-
-  useEffect(() => {
-    if (vlTargets.length === 0) {
-      setSelectedVlKey('');
-      return;
-    }
-    if (!selectedVlKey || !vlTargets.some((t) => datasourceTargetKey(t) === selectedVlKey)) {
-      const def = vlTargets.find((t) => t.isDefault) ?? vlTargets[0];
-      setSelectedVlKey(datasourceTargetKey(def));
-    }
-  }, [vlTargets, selectedVlKey]);
-
-  const activeVlTarget = useMemo(
-    () => vlTargets.find((t) => datasourceTargetKey(t) === selectedVlKey) ?? vlTargets[0] ?? null,
-    [vlTargets, selectedVlKey],
-  );
 
   const { data: rulesConfig = DEFAULT_ALERT_RULES, isLoading: loadingConfig } = useQuery<AlertRuleDefinition[], Error>({
     queryKey: queryKeys.alertRulesConfig,
@@ -154,23 +127,6 @@ export function AlertRulesView({
     queryFn: () => evaluateLiveAlertRules(rulesConfig, allTargets),
     refetchInterval: 30000,
     enabled: subTab === 'rules' && !loadingConfig && !loadingTargets,
-  });
-
-  const {
-    data: eventsResult,
-    isInitialLoading: loadingEvents,
-    isFetching: fetchingEvents,
-    error: eventsError,
-    refetch: refetchEvents,
-  } = useQuery<VictoriaLogsQueryResult, Error>({
-    queryKey: queryKeys.k8sEventsTab(selectedVlKey, eventsQuery),
-    queryFn: () => {
-      const startIso = new Date(Date.now() - 6 * 3600 * 1000).toISOString();
-      const endIso = new Date().toISOString();
-      return queryVictoriaLogs(eventsQuery, 150, startIso, endIso, activeVlTarget!);
-    },
-    refetchInterval: 30000,
-    enabled: subTab === 'events' && Boolean(activeVlTarget),
   });
 
   const persistRules = async (nextRules: AlertRuleDefinition[], successMsg: string) => {
@@ -340,43 +296,6 @@ export function AlertRulesView({
     const start = page * rowsPerPage;
     return filteredRules.slice(start, start + rowsPerPage);
   }, [filteredRules, page, rowsPerPage]);
-
-  const events = useMemo(() => {
-    const q = searchText.trim().toLowerCase();
-    const list = eventsResult?.entries ?? [];
-    if (!q) return list;
-    return list.filter((e) => JSON.stringify(e).toLowerCase().includes(q));
-  }, [eventsResult, searchText]);
-
-  const handleExportEvents = async (format: ExportFormat, scope: 'loaded' | 'full') => {
-    setEventsExportAnchorEl(null);
-    if (!activeVlTarget) return;
-    setExportingEvents(true);
-    try {
-      let records = events;
-      if (scope === 'full') {
-        const startIso = new Date(Date.now() - 6 * 3600 * 1000).toISOString();
-        const endIso = new Date().toISOString();
-        const res = await queryVictoriaLogs(eventsQuery, 5000, startIso, endIso, activeVlTarget);
-        const q = searchText.trim().toLowerCase();
-        records = q
-          ? res.entries.filter((e) => JSON.stringify(e).toLowerCase().includes(q))
-          : res.entries;
-      }
-      const count = exportRecordsToFile(records as Record<string, unknown>[], format, 'cluster-events-export');
-      setFeedback({
-        kind: 'success',
-        text: `Exported ${count.toLocaleString()} cluster event${count === 1 ? '' : 's'} as ${format.toUpperCase()}.`,
-      });
-    } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: `Events export failed: ${err instanceof Error ? err.message : String(err)}`,
-      });
-    } finally {
-      setExportingEvents(false);
-    }
-  };
 
   const targetOptionsForForm = form.datasourceType === 'prometheus' ? promTargets : vlTargets;
 
@@ -570,6 +489,15 @@ export function AlertRulesView({
                 sx={{ minWidth: 200, flex: 1, '& .MuiInputBase-input': { fontSize: 13, py: 0.75 } }}
               />
 
+              <Tooltip title="On-demand checks evaluate live PromQL and LogsQL queries in your browser session.">
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label="On-Demand Checks (Client-Evaluated)"
+                  sx={{ fontSize: 11, height: 26 }}
+                />
+              </Tooltip>
+
               {canEdit && (
                 <Button size="small" variant="contained" startIcon={<Plus />} onClick={openCreateRule}>
                   Add rule
@@ -750,191 +678,7 @@ export function AlertRulesView({
           </Card>
         </Box>
       ) : (
-        <Card>
-          <Box
-            sx={{
-              p: 1.5,
-              borderBottom: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
-              display: 'flex',
-              flexWrap: 'wrap',
-              gap: 1.25,
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}
-          >
-            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" sx={{ flex: 1 }}>
-              <IconButton
-                size="small"
-                aria-label="Refresh cluster events"
-                onClick={() => void refetchEvents()}
-                disabled={fetchingEvents || !activeVlTarget}
-                sx={{ border: `1px solid ${muiTheme.palette.surface.borderSubtle}`, borderRadius: 1 }}
-              >
-                <Refresh fontSize="small" />
-              </IconButton>
-
-              {vlTargets.length > 0 && (
-                <FormControl size="small" sx={{ minWidth: 180 }}>
-                  <Select
-                    SelectDisplayProps={{ 'aria-label': 'VictoriaLogs datasource' }}
-                    value={selectedVlKey}
-                    onChange={(e) => setSelectedVlKey(e.target.value)}
-                  >
-                    {vlTargets.map((t) => (
-                      <MenuItem key={datasourceTargetKey(t)} value={datasourceTargetKey(t)}>
-                        {t.displayName} ({t.scope === 'global' ? 'Global' : t.project})
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
-              )}
-
-              <TextField
-                size="small"
-                label="Event LogsQL query"
-                value={eventsQuery}
-                onChange={(e) => setEventsQuery(e.target.value)}
-                sx={{ width: { xs: '100%', sm: 240 }, '& .MuiInputBase-input': { fontFamily: 'monospace', fontSize: 12.5 } }}
-              />
-
-              <TextField
-                size="small"
-                placeholder="Filter results (pod, reason, message)..."
-                value={searchText}
-                onChange={(e) => setSearchText(e.target.value)}
-                sx={{ width: { xs: '100%', sm: 260 }, '& .MuiInputBase-input': { fontSize: 13, py: 0.75 } }}
-              />
-            </Stack>
-            <Stack direction="row" spacing={1} alignItems="center">
-              <Chip size="small" variant="outlined" color="primary" label={`Events (6h): ${events.length}`} />
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={exportingEvents ? <CircularProgress size={14} color="inherit" /> : <Download fontSize="small" />}
-                disabled={exportingEvents || !activeVlTarget}
-                onClick={(e) => setEventsExportAnchorEl(e.currentTarget)}
-              >
-                {exportingEvents ? 'Exporting...' : 'Export'}
-              </Button>
-              <Menu
-                anchorEl={eventsExportAnchorEl}
-                open={Boolean(eventsExportAnchorEl)}
-                onClose={() => setEventsExportAnchorEl(null)}
-              >
-                <ListSubheader sx={{ lineHeight: '28px', fontSize: 11 }}>
-                  Current results ({events.length} rows)
-                </ListSubheader>
-                <MenuItem disabled={events.length === 0} onClick={() => void handleExportEvents('csv', 'loaded')}>
-                  Export current as CSV
-                </MenuItem>
-                <MenuItem disabled={events.length === 0} onClick={() => void handleExportEvents('json', 'loaded')}>
-                  Export current as JSON
-                </MenuItem>
-                <MenuItem disabled={events.length === 0} onClick={() => void handleExportEvents('jsonl', 'loaded')}>
-                  Export current as JSONL (NDJSON)
-                </MenuItem>
-                <ListSubheader sx={{ lineHeight: '28px', fontSize: 11 }}>
-                  Full 6h range (up to 5,000 events)
-                </ListSubheader>
-                <MenuItem onClick={() => void handleExportEvents('csv', 'full')}>
-                  Export 6h range as CSV
-                </MenuItem>
-                <MenuItem onClick={() => void handleExportEvents('json', 'full')}>
-                  Export 6h range as JSON
-                </MenuItem>
-                <MenuItem onClick={() => void handleExportEvents('jsonl', 'full')}>
-                  Export 6h range as JSONL (NDJSON)
-                </MenuItem>
-              </Menu>
-            </Stack>
-          </Box>
-
-          {vlTargets.length === 0 && !loadingTargets ? (
-            <Box sx={{ p: 4, textAlign: 'center' }}>
-              <Alert
-                severity="info"
-                action={
-                  <Button size="small" color="inherit" onClick={() => navigate('/datasources')}>
-                    Add data source
-                  </Button>
-                }
-              >
-                No VictoriaLogs data source is configured. Add one in Integrations → Data sources to inspect cluster
-                events.
-              </Alert>
-            </Box>
-          ) : (
-            <>
-              {eventsError && (
-                <Box sx={{ p: 2 }}>
-                  <Alert severity="error">Failed to load events: {eventsError.message}</Alert>
-                </Box>
-              )}
-
-              {loadingEvents ? (
-                <Stack alignItems="center" justifyContent="center" sx={{ py: 8 }}>
-                  <CircularProgress size={28} />
-                </Stack>
-              ) : (
-                <TableContainer tabIndex={0} aria-label="Cluster events table" sx={{ maxHeight: 600 }}>
-                  <Table size="small" stickyHeader>
-                    <TableHead>
-                      <TableRow>
-                        <TableCell width={170}>Time</TableCell>
-                        <TableCell width={100}>Severity</TableCell>
-                        <TableCell width={160}>Namespace / Object</TableCell>
-                        <TableCell>Message</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {events.length === 0 ? (
-                        <TableRow>
-                          <TableCell colSpan={4} align="center" sx={{ py: 4 }}>
-                            <Typography variant="body2" color="text.secondary">
-                              No events matched <code>{eventsQuery}</code> in the last 6 hours.
-                            </Typography>
-                          </TableCell>
-                        </TableRow>
-                      ) : (
-                        events.map((ev, idx) => {
-                          const isWarn =
-                            String(ev.type || ev._msg || '')
-                              .toLowerCase()
-                              .includes('warn') || String(ev._msg || '').toLowerCase().includes('error');
-                          return (
-                            <TableRow key={`${ev._time}-${idx}`} hover>
-                              <TableCell sx={{ fontFamily: 'monospace', fontSize: 12 }}>
-                                {formatTs(ev._time)}
-                              </TableCell>
-                              <TableCell>
-                                <Chip
-                                  size="small"
-                                  label={ev.type || (isWarn ? 'Warning' : 'Normal')}
-                                  color={isWarn ? 'warning' : 'success'}
-                                  variant="outlined"
-                                  sx={{ height: 22, fontSize: 11 }}
-                                />
-                              </TableCell>
-                              <TableCell sx={{ fontFamily: 'monospace', fontSize: 11.5 }}>
-                                {[
-                                  ev['involvedObject.namespace'] || ev['kubernetes.pod_namespace'],
-                                  ev['involvedObject.name'],
-                                ]
-                                  .filter(Boolean)
-                                  .join(' / ') || ev._stream}
-                              </TableCell>
-                              <TableCell sx={{ fontFamily: 'monospace', fontSize: 12 }}>{ev._msg}</TableCell>
-                            </TableRow>
-                          );
-                        })
-                      )}
-                    </TableBody>
-                  </Table>
-                </TableContainer>
-              )}
-            </>
-          )}
-        </Card>
+        <ClusterEventsTab onFeedback={setFeedback} />
       )}
 
       <AlertRuleDialogs

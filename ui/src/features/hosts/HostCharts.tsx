@@ -1,13 +1,13 @@
 import { Box, Card, CardContent, Stack, Typography } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
-import { EChart, useChartsTheme } from '@perses-dev/components';
 import { PieChart } from 'echarts/charts';
 import { TooltipComponent } from 'echarts/components';
 import * as echarts from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
 import { useMemo } from 'react';
 
-import { getThresholdTokens } from '@/theme/persesTheme';
+import { LiteEChart } from '@/components/ui/LiteEChart';
+import { getThresholdTokens } from '@/theme/appTheme';
 import type { ThresholdPalette } from '@/theme/surface';
 
 echarts.use([PieChart, TooltipComponent, CanvasRenderer]);
@@ -88,7 +88,6 @@ export function MiniHistogramCard({ title, buckets }: { title: string; buckets: 
 }
 
 export function PercentRing({ pct, color, label }: { pct: number; color: string; label: string }) {
-  const chartsTheme = useChartsTheme();
   const clamped = Math.max(0, Math.min(100, pct));
 
   const option = useMemo(
@@ -115,11 +114,7 @@ export function PercentRing({ pct, color, label }: { pct: number; color: string;
 
   return (
     <Box sx={{ position: 'relative', width: 42, height: 42, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-      <EChart
-        option={option}
-        theme={chartsTheme.echartsTheme}
-        style={{ width: 42, height: 42 }}
-      />
+      <LiteEChart option={option} style={{ width: 42, height: 42 }} />
       <Typography variant="caption" fontSize={10} fontWeight={700} sx={{ position: 'absolute', pointerEvents: 'none' }}>
         {label}
       </Typography>
@@ -135,7 +130,6 @@ export interface VersionSlice {
 
 export function VersionDistributionCard({ versionSlices }: { versionSlices: VersionSlice[] }) {
   const theme = useTheme();
-  const chartsTheme = useChartsTheme();
 
   const option = useMemo(
     () => ({
@@ -173,11 +167,7 @@ export function VersionDistributionCard({ versionSlices }: { versionSlices: Vers
         </Typography>
         <Stack direction="row" alignItems="center" justifyContent="center" spacing={1.5} sx={{ pt: 0.5 }}>
           <Box sx={{ width: 76, height: 76, flexShrink: 0 }}>
-            <EChart
-              option={option}
-              theme={chartsTheme.echartsTheme}
-              style={{ width: 76, height: 76 }}
-            />
+            <LiteEChart option={option} style={{ width: 76, height: 76 }} />
           </Box>
           <Stack spacing={0.5} sx={{ minWidth: 0 }}>
             {versionSlices.map((slice) => (

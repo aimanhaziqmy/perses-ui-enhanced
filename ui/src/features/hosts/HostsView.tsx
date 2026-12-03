@@ -33,7 +33,7 @@ import { datasourceTargetKey, useDatasourceTargets } from '@/lib/api/datasources
 import type { LiveHostRecord } from '@/lib/api/metrics';
 import { fetchLiveClusterHosts } from '@/lib/api/metrics';
 import { queryKeys } from '@/lib/api/queryKeys';
-import { getThresholdTokens } from '@/theme/persesTheme';
+import { getThresholdTokens } from '@/theme/appTheme';
 import type { ThresholdPalette } from '@/theme/surface';
 import { OsBadgeIcon } from '@/components/ui/BrandIcons';
 import { CollapsibleSidebarCard } from '@/components/ui/CollapsibleSidebarCard';

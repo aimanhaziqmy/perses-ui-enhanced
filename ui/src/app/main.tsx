@@ -1,14 +1,9 @@
 import React, { useState } from 'react';
 import ReactDOM from 'react-dom/client';
 
-import { installGlobalProxyFetchInterceptor } from '@/lib/api/http';
-import { readStoredThemeMode, THEME_STORAGE_KEY, type ThemeMode } from '@/theme/persesTheme';
+import { readStoredThemeMode, THEME_STORAGE_KEY, type ThemeMode } from '@/theme/appTheme';
 import { App } from './App';
-import { registerPersesHostModules } from './perses/interop';
 import { AppProviders } from './providers/AppProviders';
-
-installGlobalProxyFetchInterceptor();
-registerPersesHostModules();
 
 function RootApp() {
   const [themeMode, setThemeMode] = useState<ThemeMode>(readStoredThemeMode);

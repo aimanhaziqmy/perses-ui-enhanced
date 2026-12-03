@@ -5,7 +5,6 @@ export const queryClient = new QueryClient({
     queries: {
       refetchOnWindowFocus: false,
       retry: 0,
-      keepPreviousData: true,
       staleTime: 30_000,
     },
   },

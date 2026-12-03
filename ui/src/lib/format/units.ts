@@ -5,12 +5,26 @@
  * and sub-millisecond to multi-day durations.
  */
 
-import { formatValue } from '@perses-dev/components';
-
 export type DurationInputUnit = 'ns' | 'us' | 'ms' | 's';
 
 function isValidNumber(value: number | null | undefined): value is number {
   return typeof value === 'number' && Number.isFinite(value);
+}
+
+function formatScaledUnit(
+  value: number,
+  base: number,
+  units: readonly string[],
+  decimals: number,
+): string {
+  const sign = value < 0 ? '-' : '';
+  let abs = Math.abs(value);
+  let idx = 0;
+  while (abs >= base && idx < units.length - 1) {
+    abs /= base;
+    idx += 1;
+  }
+  return `${sign}${idx === 0 ? Math.round(abs) : abs.toFixed(decimals)} ${units[idx]}`;
 }
 
 /**
@@ -19,8 +33,7 @@ function isValidNumber(value: number | null | undefined): value is number {
 export function formatBytesIEC(bytes: number | null | undefined, decimals = 1): string {
   if (!isValidNumber(bytes)) return '-';
   if (bytes === 0) return '0 B';
-  if (Math.abs(bytes) < 1024) return `${bytes < 0 ? '-' : ''}${Math.round(Math.abs(bytes))} B`;
-  return formatValue(bytes, { unit: 'bytes', decimalPlaces: decimals, shortValues: true });
+  return formatScaledUnit(bytes, 1024, ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'], decimals);
 }
 
 /**
@@ -29,8 +42,7 @@ export function formatBytesIEC(bytes: number | null | undefined, decimals = 1): 
 export function formatBytesSI(bytes: number | null | undefined, decimals = 1): string {
   if (!isValidNumber(bytes)) return '-';
   if (bytes === 0) return '0 B';
-  if (Math.abs(bytes) < 1000) return `${bytes < 0 ? '-' : ''}${Math.round(Math.abs(bytes))} B`;
-  return formatValue(bytes, { unit: 'decbytes', decimalPlaces: decimals, shortValues: true });
+  return formatScaledUnit(bytes, 1000, ['B', 'KB', 'MB', 'GB', 'TB', 'PB'], decimals);
 }
 
 /**
@@ -39,8 +51,7 @@ export function formatBytesSI(bytes: number | null | undefined, decimals = 1): s
 export function formatThroughput(bytesPerSec: number | null | undefined, decimals = 1): string {
   if (!isValidNumber(bytesPerSec)) return '-';
   if (bytesPerSec === 0) return '0 B/s';
-  if (Math.abs(bytesPerSec) < 1024) return `${bytesPerSec < 0 ? '-' : ''}${Math.round(Math.abs(bytesPerSec))} B/s`;
-  return formatValue(bytesPerSec, { unit: 'bytes/sec', decimalPlaces: decimals, shortValues: true });
+  return formatScaledUnit(bytesPerSec, 1024, ['B/s', 'KiB/s', 'MiB/s', 'GiB/s', 'TiB/s', 'PiB/s'], decimals);
 }
 
 /**
@@ -50,11 +61,7 @@ export function formatNetworkBits(bytesPerSec: number | null | undefined, decima
   if (!isValidNumber(bytesPerSec)) return '-';
   const bitsPerSec = bytesPerSec * 8;
   if (bitsPerSec === 0) return '0 bps';
-  if (Math.abs(bitsPerSec) < 1000) return `${bitsPerSec < 0 ? '-' : ''}${Math.round(Math.abs(bitsPerSec))} bps`;
-  return formatValue(bitsPerSec, { unit: 'decbits/sec', decimalPlaces: decimals, shortValues: true }).replace(
-    /b\/s$/,
-    'bps',
-  );
+  return formatScaledUnit(bitsPerSec, 1000, ['bps', 'Kbps', 'Mbps', 'Gbps', 'Tbps', 'Pbps'], decimals);
 }
 
 /**
@@ -145,7 +152,7 @@ export function formatPercent(
   if (!isValidNumber(value)) return '-';
   const rawPct = isRatio ? value * 100 : value;
   const clamped = Math.max(0, Math.min(100, rawPct));
-  return formatValue(clamped, { unit: 'percent', decimalPlaces: decimals });
+  return `${clamped.toFixed(decimals)}%`;
 }
 
 /**
@@ -158,5 +165,5 @@ export function formatTemperatureC(
 ): string {
   if (!isValidNumber(value)) return '-';
   const c = isMillidegrees ? value / 1000 : value;
-  return formatValue(c, { unit: 'celsius', decimalPlaces: decimals }).replace(/\s*°C$/, ' °C');
+  return `${c.toFixed(decimals)} °C`;
 }

@@ -868,3 +868,117 @@ func TestLiveTailWithoutSSEAcceptStreamsRawNDJSON(t *testing.T) {
 		t.Fatalf("raw mode must not SSE-wrap: %q", rec.Body.String())
 	}
 }
+
+func TestAdversarialLogsQLPipesAndExtraFiltersAreBlockedOrScoped(t *testing.T) {
+	var got captured
+	h, _ := newHandlerForUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = captured{r.Method, r.URL.RequestURI(), string(b), r.Header.Clone()}
+		_, _ = io.WriteString(w, `{}`)
+	}), 0)
+
+	// Cross-stream union / join pipes must still receive enforced extra_filters and query scoping
+	for _, q := range []string{
+		`* | union (*)`,
+		`error | join by (pod) (*)`,
+	} {
+		req := httptest.NewRequest(http.MethodGet, vlQuery+"?query="+url.QueryEscape(q), nil)
+		rec := httptest.NewRecorder()
+		h.ServeScoped(rec, req, []string{"team-a"}, false)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("query %q: expected 200 with scoping, got %d (%s)", q, rec.Code, rec.Body.String())
+		}
+		qp := parseQ(t, strings.SplitN(got.uri, "?", 2)[1])
+		if !strings.Contains(qp.Get("extra_filters"), "team-a") {
+			t.Fatalf("query %q: expected team-a extra_filters, got %q", q, qp.Get("extra_filters"))
+		}
+	}
+
+	// extra_filters / extra_label smuggling in URL query must be stripped and replaced with workspace scope
+	req := httptest.NewRequest(
+		http.MethodGet,
+		vlQuery+"?query=*&extra_filters="+url.QueryEscape(`kubernetes.pod_namespace:="kube-system"`)+"&extra_label=foo=bar",
+		nil,
+	)
+	rec := httptest.NewRecorder()
+	h.ServeScoped(rec, req, []string{"team-a"}, false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(got.uri, "kube-system") || strings.Contains(got.uri, "extra_label") {
+		t.Fatalf("smuggled extra_filters/extra_label survived in query: %s", got.uri)
+	}
+	if !strings.Contains(got.uri, "team-a") {
+		t.Fatalf("expected team-a scope in query: %s", got.uri)
+	}
+
+	// Same smuggling via POST form body
+	form := url.Values{
+		"query":         {"*"},
+		"extra_filters": {`kubernetes.pod_namespace:="kube-system"`},
+		"extra_label":   {"foo=bar"},
+	}
+	postReq := httptest.NewRequest(http.MethodPost, vlQuery, strings.NewReader(form.Encode()))
+	postReq.Header.Set("Content-Type", formCT)
+	postRec := httptest.NewRecorder()
+	h.ServeScoped(postRec, postReq, []string{"team-a"}, false)
+	if postRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 POST, got %d (%s)", postRec.Code, postRec.Body.String())
+	}
+	if strings.Contains(got.body, "kube-system") || strings.Contains(got.body, "extra_label") {
+		t.Fatalf("smuggled POST form params survived: %s", got.body)
+	}
+	if !strings.Contains(got.body, "team-a") {
+		t.Fatalf("expected team-a scope in POST body: %s", got.body)
+	}
+}
+
+func TestAdversarialTraceQLSyntaxAndPromQLGroupLeftAreScopedOrBlocked(t *testing.T) {
+	var got captured
+	h, _ := newHandlerForUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = captured{r.Method, r.URL.RequestURI(), string(b), r.Header.Clone()}
+		_, _ = io.WriteString(w, `{"traces":[]}`)
+	}), 0)
+
+	// Unbalanced TraceQL syntax must fail closed with 403
+	badTraceReq := httptest.NewRequest(
+		http.MethodGet,
+		"/proxy/globaldatasources/tempo/api/search?q="+url.QueryEscape(`{true) || (true}`),
+		nil,
+	)
+	badRec := httptest.NewRecorder()
+	h.ServeScoped(badRec, badTraceReq, []string{"team-a"}, false)
+	if badRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unbalanced TraceQL, got %d (%s)", badRec.Code, badRec.Body.String())
+	}
+
+	// TraceQL union with empty {} clause must have namespace filter injected
+	unionTraceReq := httptest.NewRequest(
+		http.MethodGet,
+		"/proxy/globaldatasources/tempo/api/search?q="+url.QueryEscape(`{resource.k8s.namespace.name="other"} || {}`),
+		nil,
+	)
+	unionRec := httptest.NewRecorder()
+	h.ServeScoped(unionRec, unionTraceReq, []string{"team-a"}, false)
+	if unionRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for TraceQL union, got %d (%s)", unionRec.Code, unionRec.Body.String())
+	}
+	q := parseQ(t, strings.SplitN(got.uri, "?", 2)[1]).Get("q")
+	if !strings.Contains(q, "team-a") {
+		t.Fatalf("TraceQL query missing team-a scope: %s", q)
+	}
+
+	// PromQL vector(1) * on() group_left (up) up must scope every selector in the expression
+	promExpr := `vector(1) * on() group_left (up) up`
+	promReq := httptest.NewRequest(http.MethodGet, vmQuery+"?query="+url.QueryEscape(promExpr), nil)
+	promRec := httptest.NewRecorder()
+	h.ServeScoped(promRec, promReq, []string{"team-a"}, false)
+	if promRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for PromQL, got %d (%s)", promRec.Code, promRec.Body.String())
+	}
+	pq := parseQ(t, strings.SplitN(got.uri, "?", 2)[1]).Get("query")
+	if !strings.Contains(pq, `namespace=~"team-a"`) && !strings.Contains(pq, `namespace="team-a"`) {
+		t.Fatalf("PromQL query missing namespace scope: %s", pq)
+	}
+}

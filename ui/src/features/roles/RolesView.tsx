@@ -37,18 +37,19 @@ import type {
   RoleResource,
   Scope,
 } from '@perses-dev/client';
-import { ACTIONS, GLOBAL_SCOPES, PROJECT_SCOPES } from '@perses-dev/client';
-import { getResourceDisplayName } from '@perses-dev/components';
 import DeleteOutline from 'mdi-material-ui/DeleteOutline';
 import PencilOutline from 'mdi-material-ui/PencilOutline';
 import Plus from 'mdi-material-ui/Plus';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import React, { useEffect, useState } from 'react';
 
-import { ForbiddenError } from '@/lib/api/http';
+import { ForbiddenError, getResourceDisplayName } from '@/lib/api/http';
 import { fetchProjects } from '@/lib/api/projects';
 import { queryKeys } from '@/lib/api/queryKeys';
 import {
+  PERSES_ACTIONS,
+  PERSES_GLOBAL_SCOPES,
+  PERSES_PROJECT_SCOPES,
   createPersesGlobalRole,
   createProjectRole,
   deletePersesGlobalRole,
@@ -60,9 +61,9 @@ import {
 } from '@/lib/api/rbac';
 import { ViewLoadingState } from '@/components/ui/ViewStates';
 
-const AVAILABLE_ACTIONS = Array.from(new Set(['*', ...ACTIONS])) as Action[];
-const AVAILABLE_PROJECT_SCOPES = Array.from(new Set(['*', ...PROJECT_SCOPES])) as Scope[];
-const AVAILABLE_GLOBAL_SCOPES = Array.from(new Set(['*', ...GLOBAL_SCOPES])) as Scope[];
+const AVAILABLE_ACTIONS = Array.from(new Set(['*', ...PERSES_ACTIONS])) as Action[];
+const AVAILABLE_PROJECT_SCOPES = Array.from(new Set(['*', ...PERSES_PROJECT_SCOPES])) as Scope[];
+const AVAILABLE_GLOBAL_SCOPES = Array.from(new Set(['*', ...PERSES_GLOBAL_SCOPES])) as Scope[];
 
 function formatIso(ts?: string): string {
   if (!ts) return '-';

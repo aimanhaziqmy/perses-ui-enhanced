@@ -305,9 +305,8 @@ export async function fetchVictoriaLogsChunked(options: {
       break;
     }
 
-    let oldestTs = '';
     const lastObj = safeParseNdjsonLine<{ _time?: string }>(lines[lines.length - 1]);
-    oldestTs = String(lastObj?._time ?? '').trim();
+    const oldestTs = String(lastObj?._time ?? '').trim();
     if (!oldestTs || oldestTs === cursorEnd || oldestTs <= startIso) {
       break;
     }

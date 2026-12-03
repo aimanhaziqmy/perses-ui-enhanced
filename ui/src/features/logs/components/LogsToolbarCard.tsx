@@ -1,0 +1,579 @@
+import {
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Chip,
+  FormControl,
+  IconButton,
+  MenuItem,
+  Select,
+  Stack,
+  Tab,
+  Tabs,
+  TextField,
+  ToggleButton,
+  ToggleButtonGroup,
+  Tooltip,
+  Typography,
+} from '@mui/material';
+import { useTheme } from '@mui/material/styles';
+import Close from 'mdi-material-ui/Close';
+import History from 'mdi-material-ui/History';
+import LockOutline from 'mdi-material-ui/LockOutline';
+import PencilOutline from 'mdi-material-ui/PencilOutline';
+import Plus from 'mdi-material-ui/Plus';
+import Tune from 'mdi-material-ui/Tune';
+
+import { VictoriaLogsBrandIcon } from '@/components/ui/BrandIcons';
+import { type DatasourceTarget, datasourceTargetKey } from '@/lib/api/datasources';
+import {
+  ALL_LOG_LEVELS,
+  type HistogramGroupBy,
+  type LogLevel,
+  type LogPresetItem,
+  type VictoriaLogGroupHitBucket,
+  type VictoriaLogHitBucket,
+} from '@/lib/api/logs';
+import type { describeActiveNamespaceScope } from '@/lib/api/workspace';
+import { LogsHistogramChart } from '../LogsHistogramChart';
+import {
+  LEVEL_META,
+  type QueryTabState,
+  TIME_RANGES,
+  formatCompactTs,
+  formatFullTs,
+} from '../logsExplorerHelpers';
+
+export interface LogsToolbarCardProps {
+  tabs: QueryTabState[];
+  activeTab: QueryTabState;
+  editingTabId: string | null;
+  editingTabLabel: string;
+  onSetEditingTabId: (id: string | null) => void;
+  onSetEditingTabLabel: (label: string) => void;
+  onCommitTabRename: (id: string) => void;
+  onSelectTab: (tabId: string, nextQuery: string) => void;
+  onAddTab: () => void;
+  onCloseTab: (tabId: string) => void;
+  updateActiveTab: (patch: Partial<QueryTabState>) => void;
+  activeScope: ReturnType<typeof describeActiveNamespaceScope>;
+  vlTargets: DatasourceTarget[];
+  selectedTargetKey: string;
+  onSelectTargetKey: (key: string) => void;
+  presets: LogPresetItem[];
+  presetCollections: string[];
+  hasUncategorizedPresets: boolean;
+  effectiveSelectedCollection: string;
+  onSelectCollection: (collection: string) => void;
+  visiblePresets: LogPresetItem[];
+  onApplyPreset: (query: string) => void;
+  onOpenCreatePreset: () => void;
+  onOpenManagePresets: () => void;
+  onSelectTimeRange: (minutes: number) => void;
+  useUtc: boolean;
+  onChangeUseUtc: (utc: boolean) => void;
+  onClearCustomZoom: () => void;
+  onTriggerQuery: () => void;
+  fetchingLogs: boolean;
+  liveMode: boolean;
+  onToggleLiveMode: () => void;
+  onOpenHistory: () => void;
+  onOpenPrefs: () => void;
+  levelTotals: Record<LogLevel, number>;
+  onClearLevelFilters: () => void;
+  onToggleLevelFilter: (lvl: LogLevel) => void;
+  effectiveBuckets: VictoriaLogHitBucket[];
+  groupHistogramData?: {
+    buckets: VictoriaLogGroupHitBucket[];
+    seriesKeys: string[];
+  };
+  histogramGroupBy: HistogramGroupBy;
+  onChangeGroupBy: (next: HistogramGroupBy) => void;
+  allDiscoveredFieldNames: string[];
+  maxBucketCount: number;
+  startDate: Date;
+  endDate: Date;
+  showChart: boolean;
+  onToggleShowChart: () => void;
+  onZoomToBucket: (bucket: { timestamp: string; endTimestamp: string }) => void;
+}
+
+export function LogsToolbarCard({
+  tabs,
+  activeTab,
+  editingTabId,
+  editingTabLabel,
+  onSetEditingTabId,
+  onSetEditingTabLabel,
+  onCommitTabRename,
+  onSelectTab,
+  onAddTab,
+  onCloseTab,
+  updateActiveTab,
+  activeScope,
+  vlTargets,
+  selectedTargetKey,
+  onSelectTargetKey,
+  presets,
+  presetCollections,
+  hasUncategorizedPresets,
+  effectiveSelectedCollection,
+  onSelectCollection,
+  visiblePresets,
+  onApplyPreset,
+  onOpenCreatePreset,
+  onOpenManagePresets,
+  onSelectTimeRange,
+  useUtc,
+  onChangeUseUtc,
+  onClearCustomZoom,
+  onTriggerQuery,
+  fetchingLogs,
+  liveMode,
+  onToggleLiveMode,
+  onOpenHistory,
+  onOpenPrefs,
+  levelTotals,
+  onClearLevelFilters,
+  onToggleLevelFilter,
+  effectiveBuckets,
+  groupHistogramData,
+  histogramGroupBy,
+  onChangeGroupBy,
+  allDiscoveredFieldNames,
+  maxBucketCount,
+  startDate,
+  endDate,
+  showChart,
+  onToggleShowChart,
+  onZoomToBucket,
+}: LogsToolbarCardProps) {
+  const muiTheme = useTheme();
+
+  return (
+    <Card>
+      <Box
+        sx={{
+          px: 2,
+          borderBottom: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 1,
+          flexWrap: 'wrap',
+        }}
+      >
+        <Tabs
+          value={activeTab.id}
+          onChange={(_, val: string) => {
+            const nextTab = tabs.find((t) => t.id === val);
+            onSelectTab(val, nextTab?.query ?? '*');
+          }}
+          sx={{ minHeight: 40, '& .MuiTab-root': { minHeight: 40, py: 0.5, px: 1.5, fontSize: 13 } }}
+        >
+          {tabs.map((tab) => (
+            <Tab
+              key={tab.id}
+              value={tab.id}
+              label={
+                editingTabId === tab.id ? (
+                  <TextField
+                    size="small"
+                    autoFocus
+                    value={editingTabLabel}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => onSetEditingTabLabel(e.target.value)}
+                    onBlur={() => onCommitTabRename(tab.id)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') onCommitTabRename(tab.id);
+                      if (e.key === 'Escape') onSetEditingTabId(null);
+                    }}
+                    sx={{ width: 110, '& .MuiInputBase-input': { py: 0.25, px: 0.75, fontSize: 12 } }}
+                  />
+                ) : (
+                  <Stack
+                    direction="row"
+                    spacing={0.5}
+                    alignItems="center"
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      onSetEditingTabId(tab.id);
+                      onSetEditingTabLabel(tab.label);
+                    }}
+                  >
+                    <span>{tab.label}</span>
+                    <Tooltip title="Rename tab (or double-click)">
+                      <Box
+                        component="span"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSetEditingTabId(tab.id);
+                          onSetEditingTabLabel(tab.label);
+                        }}
+                        sx={{ display: 'inline-flex', opacity: 0.65, '&:hover': { opacity: 1 }, cursor: 'pointer' }}
+                      >
+                        <PencilOutline sx={{ fontSize: 13 }} />
+                      </Box>
+                    </Tooltip>
+                    {tabs.length > 1 && (
+                      <Tooltip title="Close tab">
+                        <Box
+                          component="span"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCloseTab(tab.id);
+                          }}
+                          sx={{ display: 'inline-flex', opacity: 0.65, '&:hover': { opacity: 1 }, cursor: 'pointer' }}
+                        >
+                          <Close sx={{ fontSize: 13 }} />
+                        </Box>
+                      </Tooltip>
+                    )}
+                  </Stack>
+                )
+              }
+            />
+          ))}
+        </Tabs>
+        <Tooltip title="Add new query tab">
+          <IconButton size="small" onClick={onAddTab} sx={{ ml: 0.5 }}>
+            <Plus fontSize="small" />
+          </IconButton>
+        </Tooltip>
+        <Box sx={{ flexGrow: 1 }} />
+        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap sx={{ py: 0.5 }}>
+          {activeScope.isScoped && (
+            <Tooltip title={activeScope.description}>
+              <Chip
+                size="small"
+                icon={<LockOutline sx={{ fontSize: 14 }} />}
+                color={activeScope.mode === 'no-workspace' ? 'warning' : 'info'}
+                variant="outlined"
+                label={activeScope.label}
+                sx={{ height: 24, fontSize: 11.5, fontWeight: 500 }}
+              />
+            </Tooltip>
+          )}
+          <VictoriaLogsBrandIcon size={16} />
+          <FormControl size="small" sx={{ minWidth: 185 }}>
+            <Select
+              SelectDisplayProps={{ 'aria-label': 'VictoriaLogs datasource' }}
+              value={selectedTargetKey}
+              onChange={(e) => onSelectTargetKey(e.target.value)}
+            >
+              {vlTargets.map((t) => (
+                <MenuItem key={datasourceTargetKey(t)} value={datasourceTargetKey(t)}>
+                  {t.displayName} ({t.scope === 'global' ? 'Global' : t.project})
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        </Stack>
+      </Box>
+
+      <CardContent sx={{ p: 1.75, '&:last-child': { pb: 1.75 } }}>
+        {/* Shared Presets Bar */}
+        <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mb: 1.25 }}>
+          <Typography variant="caption" color="text.secondary" fontWeight={600}>
+            Presets:
+          </Typography>
+          {presetCollections.length > 0 && (
+            <FormControl size="small" sx={{ minWidth: 145 }}>
+              <Select
+                SelectDisplayProps={{ 'aria-label': 'Preset collection' }}
+                value={effectiveSelectedCollection}
+                onChange={(e) => onSelectCollection(e.target.value)}
+                sx={{ height: 24, fontSize: 11.5 }}
+              >
+                <MenuItem value="__all__" sx={{ fontSize: 12 }}>
+                  All collections ({presets.length})
+                </MenuItem>
+                {presetCollections.map((col) => (
+                  <MenuItem key={col} value={col} sx={{ fontSize: 12 }}>
+                    {col}
+                  </MenuItem>
+                ))}
+                {hasUncategorizedPresets && (
+                  <MenuItem value="__uncategorized__" sx={{ fontSize: 12 }}>
+                    Uncategorized
+                  </MenuItem>
+                )}
+              </Select>
+            </FormControl>
+          )}
+          {visiblePresets.map((preset) => {
+            const tooltipParts = [
+              preset.collection ? `Folder: ${preset.collection}` : '',
+              preset.tags && preset.tags.length > 0 ? `Tags: ${preset.tags.join(', ')}` : '',
+              preset.description ?? '',
+            ].filter(Boolean);
+            const chip = (
+              <Chip
+                key={preset.id}
+                size="small"
+                label={
+                  effectiveSelectedCollection === '__all__' && preset.collection
+                    ? `${preset.collection} / ${preset.label}`
+                    : preset.label
+                }
+                variant={activeTab.query === preset.query ? 'filled' : 'outlined'}
+                color={activeTab.query === preset.query ? 'primary' : 'default'}
+                onClick={() => onApplyPreset(preset.query)}
+                sx={{ height: 22, fontSize: 11.5 }}
+              />
+            );
+            return tooltipParts.length > 0 ? (
+              <Tooltip key={preset.id} title={tooltipParts.join(' · ')}>
+                {chip}
+              </Tooltip>
+            ) : (
+              chip
+            );
+          })}
+          <Chip
+            size="small"
+            icon={<Plus sx={{ fontSize: 14 }} />}
+            label="Save preset"
+            variant="outlined"
+            color="primary"
+            onClick={onOpenCreatePreset}
+            sx={{ height: 22, fontSize: 11.5, cursor: 'pointer' }}
+          />
+          <Button
+            size="small"
+            variant="text"
+            onClick={onOpenManagePresets}
+            sx={{ fontSize: 11.5, minWidth: 0, px: 0.75, py: 0 }}
+          >
+            Manage presets
+          </Button>
+        </Stack>
+
+        {/* Search Query Input Bar */}
+        <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25} alignItems="stretch">
+          <Box
+            sx={{
+              flex: 1,
+              display: 'flex',
+              alignItems: 'center',
+              border: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
+              borderRadius: 1.5,
+              overflow: 'hidden',
+              bgcolor: muiTheme.palette.surface.bgSurface,
+            }}
+          >
+            <Box
+              sx={{
+                px: 1.5,
+                py: 0.9,
+                bgcolor: muiTheme.palette.surface.bgSubtle,
+                borderRight: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
+                fontSize: 12.5,
+                fontWeight: 600,
+                color: 'text.secondary',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Query conditions
+            </Box>
+            <TextField
+              fullWidth
+              size="small"
+              variant="standard"
+              placeholder='Enter LogsQL query (e.g. *, stream:="k8s_events", error)'
+              value={activeTab.query}
+              onChange={(e) => updateActiveTab({ query: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') onTriggerQuery();
+              }}
+              InputProps={{
+                disableUnderline: true,
+                sx: { px: 1.5, fontFamily: 'monospace', fontSize: 13 },
+              }}
+            />
+          </Box>
+
+          <FormControl size="small" sx={{ minWidth: 160 }}>
+            <Select
+              SelectDisplayProps={{ 'aria-label': 'Time range' }}
+              value={activeTab.rangeMinutes}
+              onChange={(e) => onSelectTimeRange(Number(e.target.value))}
+            >
+              {TIME_RANGES.map((r) => (
+                <MenuItem key={r.minutes} value={r.minutes}>
+                  {r.label}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+
+          <ToggleButtonGroup
+            size="small"
+            exclusive
+            value={useUtc ? 'utc' : 'local'}
+            onChange={(_, val: 'local' | 'utc' | null) => {
+              if (val) onChangeUseUtc(val === 'utc');
+            }}
+            aria-label="Timezone mode"
+            sx={{
+              flexShrink: 0,
+              '& .MuiToggleButton-root': {
+                px: 1.1,
+                py: 0.4,
+                fontSize: 12,
+                textTransform: 'none',
+                fontWeight: 600,
+              },
+            }}
+          >
+            <ToggleButton value="local">Local</ToggleButton>
+            <ToggleButton value="utc">UTC</ToggleButton>
+          </ToggleButtonGroup>
+
+          {activeTab.customStartIso && activeTab.customEndIso && (
+            <Chip
+              size="small"
+              color="primary"
+              onDelete={onClearCustomZoom}
+              label={`Zoom: ${formatCompactTs(activeTab.customStartIso, useUtc)} ~ ${formatCompactTs(activeTab.customEndIso, useUtc)}`}
+              sx={{ alignSelf: 'center', fontFamily: 'monospace', fontSize: 11.5 }}
+            />
+          )}
+
+          <Button
+            variant="contained"
+            color="primary"
+            onClick={onTriggerQuery}
+            disabled={fetchingLogs || liveMode}
+            sx={{ px: 3 }}
+          >
+            {fetchingLogs ? 'Querying...' : 'Query'}
+          </Button>
+
+          <Button
+            variant={liveMode ? 'contained' : 'outlined'}
+            color={liveMode ? 'success' : 'inherit'}
+            onClick={onToggleLiveMode}
+            startIcon={
+              <Box
+                component="span"
+                sx={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: '50%',
+                  bgcolor: liveMode ? muiTheme.palette.success.contrastText : muiTheme.palette.success.main,
+                  ...(liveMode && {
+                    '@keyframes livePulse': {
+                      '0%, 100%': { opacity: 1, transform: 'scale(1)' },
+                      '50%': { opacity: 0.4, transform: 'scale(1.35)' },
+                    },
+                    animation: 'livePulse 1.2s ease-in-out infinite',
+                  }),
+                }}
+              />
+            }
+            sx={{ px: 2, whiteSpace: 'nowrap' }}
+          >
+            {liveMode ? 'Live (ON)' : 'Live'}
+          </Button>
+
+          <Tooltip title="Query History">
+            <IconButton
+              size="small"
+              aria-label="Query History"
+              onClick={onOpenHistory}
+              sx={{
+                border: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
+                borderRadius: 1,
+                p: 0.65,
+              }}
+            >
+              <History fontSize="small" />
+            </IconButton>
+          </Tooltip>
+
+          <Tooltip title="Logs Explorer Preferences">
+            <IconButton
+              size="small"
+              aria-label="Logs Explorer Preferences"
+              onClick={onOpenPrefs}
+              sx={{
+                border: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
+                borderRadius: 1,
+                p: 0.65,
+              }}
+            >
+              <Tune fontSize="small" />
+            </IconButton>
+          </Tooltip>
+        </Stack>
+
+        {/* Server-Side Level Filter Chips */}
+        <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mt: 1.25 }}>
+          <Typography variant="caption" color="text.secondary" fontWeight={600}>
+            Level filter:
+          </Typography>
+          <Chip
+            size="small"
+            label="All"
+            variant={activeTab.selectedLevels.length === 0 ? 'filled' : 'outlined'}
+            color={activeTab.selectedLevels.length === 0 ? 'primary' : 'default'}
+            onClick={onClearLevelFilters}
+            sx={{ height: 22, fontSize: 11.5 }}
+          />
+          {ALL_LOG_LEVELS.map((lvl) => {
+            const meta = LEVEL_META[lvl];
+            const active = activeTab.selectedLevels.includes(lvl);
+            return (
+              <Chip
+                key={lvl}
+                size="small"
+                label={`${meta.label} (${levelTotals[lvl]})`}
+                variant={active ? 'filled' : 'outlined'}
+                onClick={() => onToggleLevelFilter(lvl)}
+                icon={
+                  <Box
+                    sx={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      bgcolor: active ? meta.contrastText : meta.color,
+                      ml: 0.75,
+                    }}
+                  />
+                }
+                sx={{
+                  height: 22,
+                  fontSize: 11.5,
+                  bgcolor: active ? meta.color : undefined,
+                  color: active ? meta.contrastText : undefined,
+                  borderColor: active ? meta.color : undefined,
+                  '&:hover': active ? { bgcolor: meta.color } : undefined,
+                }}
+              />
+            );
+          })}
+        </Stack>
+
+        {/* Stacked Level Log Statistics Histogram */}
+        <LogsHistogramChart
+          buckets={effectiveBuckets}
+          groupBuckets={groupHistogramData?.buckets}
+          groupSeriesKeys={groupHistogramData?.seriesKeys}
+          groupBy={histogramGroupBy}
+          onChangeGroupBy={onChangeGroupBy}
+          discoveredFields={allDiscoveredFieldNames}
+          levelTotals={levelTotals}
+          maxBucketCount={maxBucketCount}
+          startLabel={formatFullTs(startDate, useUtc)}
+          endLabel={formatFullTs(endDate, useUtc)}
+          useUtc={useUtc}
+          showChart={showChart}
+          onToggleShowChart={onToggleShowChart}
+          onZoomToBucket={onZoomToBucket}
+        />
+      </CardContent>
+    </Card>
+  );
+}

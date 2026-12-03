@@ -52,7 +52,7 @@ const TIME_RANGES = [
 ];
 
 import { formatDuration } from '@/lib/format/units';
-import { TRACE_SERVICE_PALETTE } from '@/theme/persesTheme';
+import { TRACE_SERVICE_PALETTE } from '@/theme/appTheme';
 
 function serviceColor(service: string): string {
   let hash = 0;

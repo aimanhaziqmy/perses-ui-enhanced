@@ -4,7 +4,6 @@ import type {
   DatasourceSelector,
   GlobalDatasourceResource,
 } from '@perses-dev/client';
-import { buildProxyUrl } from '@perses-dev/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
@@ -15,6 +14,7 @@ import {
   apiDelete,
   apiGetJson,
   apiSendJson,
+  buildProxyUrl,
   persesFetchFn,
   toProxyBasePath,
 } from '@/lib/api/http';

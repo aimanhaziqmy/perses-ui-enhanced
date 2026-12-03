@@ -2,7 +2,7 @@ import { Box } from '@mui/material';
 
 import type { LogLevel, VictoriaLogHitBucket } from '@/lib/api/logs';
 import { formatBucketTimeLabel } from '@/lib/api/logs';
-import { SEVERITY_TOKENS } from '@/theme/persesTheme';
+import { SEVERITY_TOKENS } from '@/theme/appTheme';
 import type { NormalizedLogEntry } from './api/logDatasource';
 
 export type { LogsExplorerPrefs } from '@/lib/api/explorerDefaults';

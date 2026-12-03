@@ -17,10 +17,10 @@ import {
   Typography,
 } from '@mui/material';
 import type { DatasourceResource, GlobalDatasourceResource, ProjectResource } from '@perses-dev/client';
-import { getResourceDisplayName } from '@perses-dev/components';
 import React from 'react';
 
 import type { DatasourceProbeResult } from '@/lib/api/datasources';
+import { getResourceDisplayName } from '@/lib/api/http';
 import { JsonViewer } from '@/components/ui/JsonViewer';
 
 export type UnifiedDatasourceItem =

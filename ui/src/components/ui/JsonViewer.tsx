@@ -87,7 +87,7 @@ function parseFormattedContent(value: unknown): {
 }
 
 const JSON_TOKEN_RE =
-  /("(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?|[{}\[\],:])/g;
+  /("(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|[{}[\],:])/g;
 
 function tokenizeJson(formatted: string): JsonToken[] {
   const tokens: JsonToken[] = [];
@@ -100,7 +100,7 @@ function tokenizeJson(formatted: string): JsonToken[] {
       tokens.push({ kind: 'plain', text: formatted.slice(lastIndex, match.index) });
     }
     const raw = match[0];
-    let kind: TokenKind = 'punct';
+    let kind: TokenKind;
     if (raw.startsWith('"')) {
       if (raw.endsWith(':')) {
         // Keep trailing colon uncolored as punctuation if desired, or split key vs colon

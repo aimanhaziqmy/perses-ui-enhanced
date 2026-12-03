@@ -11,6 +11,30 @@ import type {
 
 import { apiDelete, apiGetJson, apiSendJson } from '@/lib/api/http';
 
+export const PERSES_ACTIONS: readonly Action[] = ['*', 'create', 'read', 'update', 'delete'];
+
+export const PERSES_PROJECT_SCOPES: readonly Scope[] = [
+  '*',
+  'Dashboard',
+  'Datasource',
+  'EphemeralDashboard',
+  'Folder',
+  'Project',
+  'Role',
+  'RoleBinding',
+  'Secret',
+  'Variable',
+];
+
+export const PERSES_GLOBAL_SCOPES: readonly Scope[] = [
+  'GlobalDatasource',
+  'GlobalRole',
+  'GlobalRoleBinding',
+  'GlobalSecret',
+  'GlobalVariable',
+  'User',
+];
+
 export type PersesUserResource = UserResource;
 export type PersesPermission = Permission;
 export type PersesGlobalRoleResource = GlobalRoleResource;

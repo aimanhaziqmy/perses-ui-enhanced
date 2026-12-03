@@ -14,7 +14,6 @@ import {
   Typography,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
-import { EChart, useChartsTheme } from '@perses-dev/components';
 import { BarChart } from 'echarts/charts';
 import { GridComponent, TooltipComponent } from 'echarts/components';
 import * as echarts from 'echarts/core';
@@ -24,9 +23,10 @@ import Magnify from 'mdi-material-ui/Magnify';
 import type React from 'react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
+import { LiteEChart } from '@/components/ui/LiteEChart';
 import type { HistogramGroupBy, LogLevel, VictoriaLogGroupHitBucket, VictoriaLogHitBucket } from '@/lib/api/logs';
 import { ALL_LOG_LEVELS, formatBucketTimeLabel, resolveHistogramGroupField } from '@/lib/api/logs';
-import { CATEGORICAL_CHART_PALETTE } from '@/theme/persesTheme';
+import { CATEGORICAL_CHART_PALETTE } from '@/theme/appTheme';
 import { LEVEL_META } from './logsExplorerHelpers';
 
 echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer]);
@@ -127,7 +127,6 @@ export function LogsHistogramChart({
   onZoomToBucket,
 }: LogsHistogramChartProps) {
   const theme = useTheme();
-  const chartsTheme = useChartsTheme();
   const chartWrapRef = useRef<HTMLDivElement | null>(null);
   const [groupMenuAnchor, setGroupMenuAnchor] = useState<HTMLElement | null>(null);
   const [fieldSearch, setFieldSearch] = useState('');
@@ -398,11 +397,7 @@ export function LogsHistogramChart({
           }}
         >
           <Box ref={chartWrapRef} onClick={handleChartClick} sx={{ height: 112, width: '100%', cursor: 'pointer' }}>
-            <EChart
-              option={option}
-              theme={chartsTheme.echartsTheme}
-              style={{ width: '100%', height: 112 }}
-            />
+            <LiteEChart option={option} style={{ width: '100%', height: 112 }} />
           </Box>
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 0.75 }} flexWrap="wrap" gap={1}>
             <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap">

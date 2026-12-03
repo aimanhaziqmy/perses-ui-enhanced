@@ -14,7 +14,7 @@ export function ViewLoadingState({ message = 'Loading...', minHeight = 200 }: Vi
       spacing={1.5}
       sx={{ minHeight, py: 4, px: 2 }}
     >
-      <CircularProgress size={28} />
+      <CircularProgress size={28} aria-label={message} />
       <Typography variant="body2" color="text.secondary">
         {message}
       </Typography>

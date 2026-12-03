@@ -83,20 +83,19 @@ function settledValue(result: PromiseSettledResult<PrometheusVectorSample[]>): P
 
 export async function fetchLiveClusterHosts(target: DatasourceTarget | string): Promise<LiveHostRecord[]> {
   const results = await Promise.allSettled([
-    queryPrometheusInstant('kube_node_info', target),
-    queryPrometheusInstant('kube_node_role', target),
-    queryPrometheusInstant('node_uname_info', target),
+    queryPrometheusInstant('{__name__=~"kube_node_info|kube_node_role"}', target),
+    queryPrometheusInstant(
+      '{__name__=~"node_uname_info|node_memory_MemTotal_bytes|DCGM_FI_DEV_GPU_UTIL|DCGM_FI_DEV_GPU_TEMP"}',
+      target,
+    ),
     queryPrometheusInstant('count by (node, nodename, instance) (node_cpu_seconds_total{mode="idle"})', target),
     queryPrometheusInstant(
       '100 - (avg by (node, nodename, instance) (rate(node_cpu_seconds_total{mode="idle"}[2m])) * 100)',
       target,
     ),
     queryPrometheusInstant('100 * (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes))', target),
-    queryPrometheusInstant('node_memory_MemTotal_bytes', target),
     queryPrometheusInstant('time() - node_boot_time_seconds', target),
-    queryPrometheusInstant('up', target),
-    queryPrometheusInstant('DCGM_FI_DEV_GPU_UTIL', target),
-    queryPrometheusInstant('DCGM_FI_DEV_GPU_TEMP', target),
+    queryPrometheusInstant('up{job=~".*(node|host|unix).*"}', target),
   ]);
 
   // If an auth error occurred on any query, propagate immediately
@@ -113,18 +112,21 @@ export async function fetchLiveClusterHosts(target: DatasourceTarget | string): 
   }
 
   const [
-    kubeNodeInfo,
-    kubeNodeRoles,
-    unameInfo,
+    kubeNodeCombined,
+    nodeAndGpuGauges,
     cpuCores,
     cpuUsage,
     memUsage,
-    memTotal,
     uptimeSamples,
     allUpSamples,
-    gpuUtil,
-    gpuTemp,
   ] = results.map(settledValue);
+
+  const kubeNodeInfo = kubeNodeCombined.filter((s) => s.metric.__name__ === 'kube_node_info');
+  const kubeNodeRoles = kubeNodeCombined.filter((s) => s.metric.__name__ === 'kube_node_role');
+  const unameInfo = nodeAndGpuGauges.filter((s) => s.metric.__name__ === 'node_uname_info');
+  const memTotal = nodeAndGpuGauges.filter((s) => s.metric.__name__ === 'node_memory_MemTotal_bytes');
+  const gpuUtil = nodeAndGpuGauges.filter((s) => s.metric.__name__ === 'DCGM_FI_DEV_GPU_UTIL');
+  const gpuTemp = nodeAndGpuGauges.filter((s) => s.metric.__name__ === 'DCGM_FI_DEV_GPU_TEMP');
 
   const map = new Map<string, LiveHostRecord>();
 

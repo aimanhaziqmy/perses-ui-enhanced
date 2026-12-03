@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import type { VictoriaLogEntry } from '@/lib/api/logs';
-import { aggregateQueryActivity, computePercentile, normalizeAuditUri, safeDecodeUri } from '../queryActivity';
+import {
+  aggregateQueryActivity,
+  buildQueryActivityFromStats,
+  computePercentile,
+  normalizeAuditUri,
+  safeDecodeUri,
+} from '../queryActivity';
 
 describe('queryActivity URL decoding and aggregation', () => {
   it('decodes encoded $request_uri and strips volatile start/end/limit/timeout parameters', () => {
@@ -118,5 +124,70 @@ describe('queryActivity URL decoding and aggregation', () => {
     expect(summary.recentFailedRequests[0].status).toBe(403);
     expect(summary.recentFailedRequests[1].actor).toBe('alice');
     expect(summary.recentFailedRequests[1].status).toBe(502);
+  });
+
+  it('builds query activity summary from VictoriaLogs server-side | stats rows', () => {
+    const summary = buildQueryActivityFromStats({
+      overviewRows: [{ total: '120', errors: '6', actors: '4', p50_s: '0.025', p95_s: '0.180' }],
+      actorRows: [
+        { actor: 'bob', count: '20', error_count: '1', avg_s: '0.015' },
+        { actor: 'alice', count: '100', error_count: '5', avg_s: '0.045' },
+      ],
+      shapeRows: [
+        {
+          method: 'get',
+          uri: '/proxy/globaldatasources/vl/select/logsql/query?query=error&start=1&end=2',
+          count: '40',
+          error_count: '2',
+          p95_s: '0.100',
+        },
+        {
+          method: 'GET',
+          uri: '/proxy/globaldatasources/vl/select/logsql/query?query=error&start=3&end=4&limit=100',
+          count: '60',
+          error_count: '3',
+          p95_s: '0.250',
+        },
+      ],
+      failedEntries: [
+        {
+          _time: '2026-12-03T01:00:00Z',
+          _msg: '',
+          _stream: '{}',
+          actor: 'alice',
+          method: 'GET',
+          uri: '/proxy/globaldatasources/vl/select/logsql/query?query=error&start=3&end=4',
+          status: '502',
+          request_time: '0.250',
+        },
+      ],
+    });
+
+    expect(summary.totalQueries).toBe(120);
+    expect(summary.failedCount).toBe(6);
+    expect(summary.failureRatePct).toBe(5);
+    expect(summary.activeActors).toBe(4);
+    expect(summary.p50LatencyMs).toBe(25);
+    expect(summary.p95LatencyMs).toBe(180);
+
+    expect(summary.topActors[0]).toEqual({
+      actor: 'alice',
+      count: 100,
+      errorCount: 5,
+      avgLatencyMs: 45,
+    });
+
+    // Volatile params stripped so both GET shape rows merge into one normalized shape
+    expect(summary.topQueryShapes).toHaveLength(1);
+    expect(summary.topQueryShapes[0]).toEqual({
+      method: 'GET',
+      shape: '/proxy/globaldatasources/vl/select/logsql/query?query=error',
+      count: 100,
+      errorCount: 5,
+      p95LatencyMs: 250,
+    });
+
+    expect(summary.recentFailedRequests).toHaveLength(1);
+    expect(summary.recentFailedRequests[0].status).toBe(502);
   });
 });

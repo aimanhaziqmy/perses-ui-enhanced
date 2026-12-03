@@ -1,6 +1,4 @@
-import { fetchJson } from '@perses-dev/client';
-
-import { apiGetJson, persesFetchFn } from '@/lib/api/http';
+import { apiGetJson, apiSendJson, persesFetchFn } from '@/lib/api/http';
 import type { UserWorkspaceScope } from '@/lib/api/workspace';
 
 export interface SessionMeResponse {
@@ -137,15 +135,7 @@ export function fetchPersesConfig(): Promise<PersesFrontendConfig> {
 }
 
 export async function loginNative(login: string, password: string): Promise<void> {
-  await fetchJson<void>('/api/auth/providers/native/login', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({ login, password }),
-  });
+  await apiSendJson<void>('/api/auth/providers/native/login', 'POST', { login, password });
   try {
     window.sessionStorage.setItem(CURRENT_USER_STORAGE_KEY, login);
   } catch {

@@ -202,3 +202,109 @@ export function aggregateQueryActivity(entries: VictoriaLogEntry[]): QueryActivi
     recentFailedRequests: failedRequests,
   };
 }
+
+export interface VictoriaLogsStatsRows {
+  overviewRows: Array<Record<string, unknown>>;
+  actorRows: Array<Record<string, unknown>>;
+  shapeRows: Array<Record<string, unknown>>;
+  failedEntries: VictoriaLogEntry[];
+}
+
+function parseIntMetric(raw: unknown): number {
+  const num = Number(raw);
+  return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : 0;
+}
+
+export function buildQueryActivityFromStats({
+  overviewRows,
+  actorRows,
+  shapeRows,
+  failedEntries,
+}: VictoriaLogsStatsRows): QueryActivitySummary {
+  const overview = overviewRows[0] ?? {};
+  const totalQueries = parseIntMetric(overview.total);
+  const failedCount = parseIntMetric(overview.errors);
+  const activeActors = parseIntMetric(overview.actors);
+  const p50LatencyMs = parseLatencyMs(overview.p50_s);
+  const p95LatencyMs = parseLatencyMs(overview.p95_s);
+
+  const topActors: ActorActivityStat[] = actorRows
+    .map((row) => ({
+      actor: (typeof row.actor === 'string' ? row.actor.trim() : '') || 'anonymous',
+      count: parseIntMetric(row.count),
+      errorCount: parseIntMetric(row.error_count),
+      avgLatencyMs: parseLatencyMs(row.avg_s),
+    }))
+    .filter((a) => a.count > 0)
+    .sort((a, b) => b.count - a.count || a.actor.localeCompare(b.actor));
+
+  const mergedShapes = new Map<
+    string,
+    { method: string; shape: string; count: number; errorCount: number; maxP95Ms: number | null }
+  >();
+  for (const row of shapeRows) {
+    const method = (typeof row.method === 'string' ? row.method.trim().toUpperCase() : '') || 'GET';
+    const rawUri = typeof row.uri === 'string' ? row.uri : '/';
+    const { shape } = normalizeAuditUri(rawUri);
+    const count = parseIntMetric(row.count);
+    const errorCount = parseIntMetric(row.error_count);
+    const p95Ms = parseLatencyMs(row.p95_s);
+    if (count <= 0) continue;
+
+    const key = `${method} ${shape}`;
+    const existing = mergedShapes.get(key);
+    if (!existing) {
+      mergedShapes.set(key, { method, shape, count, errorCount, maxP95Ms: p95Ms });
+    } else {
+      existing.count += count;
+      existing.errorCount += errorCount;
+      if (p95Ms !== null && (existing.maxP95Ms === null || p95Ms > existing.maxP95Ms)) {
+        existing.maxP95Ms = p95Ms;
+      }
+    }
+  }
+
+  const topQueryShapes: QueryShapeStat[] = Array.from(mergedShapes.values())
+    .map((s) => ({
+      shape: s.shape,
+      method: s.method,
+      count: s.count,
+      errorCount: s.errorCount,
+      p95LatencyMs: s.maxP95Ms,
+    }))
+    .sort((a, b) => b.count - a.count || a.shape.localeCompare(b.shape));
+
+  const recentFailedRequests: FailedAuditRequest[] = failedEntries
+    .map((entry) => {
+      const actor = (typeof entry.actor === 'string' ? entry.actor.trim() : '') || 'anonymous';
+      const method = (typeof entry.method === 'string' ? entry.method.trim().toUpperCase() : '') || 'GET';
+      const rawUri = typeof entry.uri === 'string' ? entry.uri : '/';
+      const { shape, decodedUri } = normalizeAuditUri(rawUri);
+      const status = parseStatus(entry.status);
+      const latencyMs = parseLatencyMs(entry.request_time);
+      const timestamp = (entry._time || entry.timestamp || '').trim();
+      return {
+        timestamp,
+        actor,
+        method,
+        uri: rawUri,
+        decodedUri,
+        shape,
+        status,
+        latencyMs,
+      };
+    })
+    .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+
+  return {
+    totalQueries,
+    activeActors: activeActors || topActors.length,
+    p50LatencyMs,
+    p95LatencyMs,
+    failedCount,
+    failureRatePct: totalQueries > 0 ? Math.round((failedCount / totalQueries) * 1000) / 10 : 0,
+    topActors,
+    topQueryShapes,
+    recentFailedRequests,
+  };
+}

@@ -18,9 +18,9 @@ import {
   Typography,
 } from '@mui/material';
 import type { GlobalSecretResource, ProjectResource, SecretResource } from '@perses-dev/client';
-import { getResourceDisplayName } from '@perses-dev/components';
 import React from 'react';
 
+import { getResourceDisplayName } from '@/lib/api/http';
 import type { SecretFormInput } from '@/lib/api/secrets';
 
 export type UnifiedSecretItem =
