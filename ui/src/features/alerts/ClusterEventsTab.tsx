@@ -128,7 +128,14 @@ export function ClusterEventsTab({
   };
 
   return (
-    <Card>
+    <Card
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        height: { xs: 'auto', md: 'calc(100vh - 96px)' },
+        minHeight: 420,
+      }}
+    >
       <Box
         sx={{
           p: 1.5,
@@ -228,7 +235,7 @@ export function ClusterEventsTab({
       </Box>
 
       {vlTargets.length === 0 && !loadingTargets ? (
-        <Box sx={{ p: 4, textAlign: 'center' }}>
+        <Box sx={{ p: 4, textAlign: 'center', flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <Alert
             severity="info"
             action={
@@ -250,11 +257,15 @@ export function ClusterEventsTab({
           )}
 
           {loadingEvents ? (
-            <Stack alignItems="center" justifyContent="center" sx={{ py: 8 }}>
+            <Stack alignItems="center" justifyContent="center" sx={{ flex: 1, py: 8 }}>
               <CircularProgress size={28} />
             </Stack>
           ) : (
-            <TableContainer tabIndex={0} aria-label="Cluster events table" sx={{ maxHeight: 600 }}>
+            <TableContainer
+              tabIndex={0}
+              aria-label="Cluster events table"
+              sx={{ flex: 1, minHeight: 0, maxHeight: { xs: 560, md: 'none' }, overflow: 'auto' }}
+            >
               <Table size="small" stickyHeader>
                 <TableHead>
                   <TableRow>

@@ -8,9 +8,12 @@ import Fullscreen from 'mdi-material-ui/Fullscreen';
 import FullscreenExit from 'mdi-material-ui/FullscreenExit';
 import Plus from 'mdi-material-ui/Plus';
 import ShareVariantOutline from 'mdi-material-ui/ShareVariantOutline';
+import { useMemo } from 'react';
 
-import { usePersesDatasourceApi } from '@/lib/api/datasources';
+import { usePersesDatasourceApi, useScopedDatasources } from '@/lib/api/datasources';
 import { ForbiddenError } from '@/lib/api/http';
+import { DashboardDatasourcesIndicator } from './DashboardDatasourcesIndicator';
+import { resolveDashboardDatasources } from './resolveDashboardDatasources';
 
 export interface DashboardDetailPanelProps {
   isEmbed: boolean;
@@ -62,6 +65,21 @@ export function DashboardDetailPanel({
   onSaveDashboard,
 }: DashboardDetailPanelProps) {
   const datasourceApi = usePersesDatasourceApi(selectedProject || undefined);
+  const effectiveProject = displayedDashboard?.metadata.project || selectedProject || undefined;
+  const { globalDatasources, projectDatasources, isPreviousProjectDatasources, isLoadingDatasources } =
+    useScopedDatasources(effectiveProject, !isEmbed);
+
+  const resolvedDatasources = useMemo(
+    () =>
+      isEmbed || isLoadingDatasources
+        ? []
+        : resolveDashboardDatasources(
+            displayedDashboard,
+            !isPreviousProjectDatasources ? (projectDatasources ?? []) : [],
+            globalDatasources ?? [],
+          ),
+    [displayedDashboard, globalDatasources, isEmbed, isLoadingDatasources, isPreviousProjectDatasources, projectDatasources],
+  );
 
   return (
     <>
@@ -192,6 +210,7 @@ export function DashboardDetailPanel({
                     <Typography variant="subtitle1" fontWeight={700} noWrap>
                       {selectedProject} / {getResourceDisplayName(displayedDashboard)}
                     </Typography>
+                    <DashboardDatasourcesIndicator datasources={resolvedDatasources} />
                     {!isFullscreen && (
                       <Button
                         size="small"

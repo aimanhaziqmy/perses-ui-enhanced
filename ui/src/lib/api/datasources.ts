@@ -283,20 +283,40 @@ async function safeFetchGlobalDatasources(): Promise<GlobalDatasourceResource[]>
   }
 }
 
-export function usePersesDatasourceApi(projectName?: string): DatasourceApi {
-  const queryClient = useQueryClient();
+export function useScopedDatasources(projectName?: string, enabled = true) {
+  const { data: globalDatasources, isInitialLoading: isLoadingGlobalDatasources } = useQuery<GlobalDatasourceResource[]>(
+    {
+      queryKey: queryKeys.globalDatasources,
+      queryFn: safeFetchGlobalDatasources,
+      enabled,
+    },
+  );
 
-  const { data: globalDatasources } = useQuery<GlobalDatasourceResource[]>({
-    queryKey: queryKeys.globalDatasources,
-    queryFn: safeFetchGlobalDatasources,
-  });
-
-  const { data: projectDatasources, isPreviousData: isPreviousProjectDatasources } = useQuery<DatasourceResource[]>({
+  const {
+    data: projectDatasources,
+    isInitialLoading: isLoadingProjectDatasources,
+    isPreviousData: isPreviousProjectDatasources,
+  } = useQuery<DatasourceResource[]>({
     queryKey: projectName ? queryKeys.projectDatasources(projectName) : ['perses', 'datasources', undefined],
     queryFn: () => fetchProjectDatasources(projectName!),
-    enabled: Boolean(projectName),
+    enabled: enabled && Boolean(projectName),
     keepPreviousData: false,
   });
+
+  return {
+    globalDatasources,
+    projectDatasources,
+    isPreviousProjectDatasources,
+    isLoadingDatasources:
+      enabled &&
+      (isLoadingGlobalDatasources ||
+        (Boolean(projectName) && (isLoadingProjectDatasources || isPreviousProjectDatasources))),
+  };
+}
+
+export function usePersesDatasourceApi(projectName?: string): DatasourceApi {
+  const queryClient = useQueryClient();
+  const { globalDatasources, projectDatasources, isPreviousProjectDatasources } = useScopedDatasources(projectName);
 
   const loadProjectDatasources = useCallback(
     async (project: string): Promise<DatasourceResource[]> => {
