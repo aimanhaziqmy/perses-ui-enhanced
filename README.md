@@ -1,6 +1,6 @@
 # observability-ui
 
-An enhanced, Nightingale-inspired open-source React UI shell and turnkey Kubernetes umbrella Helm chart combining **Perses** (untouched upstream Go backend + embedded `@perses-dev/*` modules), **VictoriaMetrics**, and **VictoriaLogs** into one unified observability stack.
+An open-source React observability UI shell, Go Backend-for-Frontend (BFF) gateway, and turnkey Kubernetes umbrella Helm chart combining **Perses** (untouched upstream Go backend + lazy-loaded `@perses-dev/*` modules), **VictoriaMetrics**, **VictoriaLogs**, and **VictoriaTraces / Jaeger / Tempo** into one unified observability stack.
 
 ---
 
@@ -9,77 +9,83 @@ An enhanced, Nightingale-inspired open-source React UI shell and turnkey Kuberne
 ```mermaid
 flowchart LR
   User["Browser Client (Light/Dark UI)"] -->|HTTPS| GW["Kubernetes Gateway API (HTTPRoute / ListenerSet)"]
-  GW -->|HTTP :8080| UI["observability-ui (Nginx + React SPA)"]
+  GW -->|HTTP :8080| BFF["observability-ui (Go BFF + React SPA)"]
 
   subgraph Auth ["Authentication & RBAC"]
     IdP["External OIDC / OAuth2 IdP (Keycloak, Okta, Google, GitHub)"]
-    Native["Perses Native Auth (Fallback Admin)"]
+    Native["Perses Native Auth (Break-Glass Admin)"]
   end
 
-  UI -->|"/api/*, /proxy/*, /plugins/*"| Perses["Perses Go Backend (:8080)"]
+  BFF -->|"/api/*, /proxy/*, /plugins/*"| Perses["Perses Go Backend (:8080)"]
+  BFF -.->|"client-go Informer (Workspace / Namespace Map)"| K8sAPI["Kubernetes API"]
   Perses <-->|"OIDC / OAuth2 Code + PKCE"| IdP
   Perses <--> Native
   Perses -->|"/perses (GlobalVariables, Dashboards, Users, Roles)"| PVC["Perses Storage (PVC)"]
 
   subgraph Telemetry ["Cluster Telemetry & Ingestion"]
-    Collectors["Log Collectors & Event Exporter"] --> VL["VictoriaLogs (:9428)"]
+    Collectors["vlagent & Event Exporter"] --> VL["VictoriaLogs (:9428)"]
     Exporters["Node / DCGM / Kube-State Exporters"] --> VM["VictoriaMetrics (:8428)"]
+    OTel["OTLP Services"] --> VT["VictoriaTraces / Jaeger / Tempo"]
   end
 
-  Perses -->|"LogsQL (Switch Histogram, Cursor Paging, Streaming)"| VL
+  Perses -->|"LogsQL + SSE Live Tail"| VL
   Perses -->|"PromQL (Dashboards, Hosts, Alert Rules)"| VM
+  Perses -->|"TraceQL / Jaeger API"| VT
 ```
 
 - **Untouched Upstream Perses Backend**: Uses official `persesdev/perses` (`v0.55.1+`) for authentication, RBAC, dashboards, projects, datasources, proxy routing, and remote plugin serving.
-- **Forward-Compatible Perses SDK Architecture**:
-  - Custom views (`Logs`, `Hosts`, `Alert rules`, `Events`, `Data sources`, `Users`, `Roles`, `Site settings`) use stable `/api/v1/*` and `/proxy/*` HTTP contracts via `@perses-dev/client` (`buildProxyUrl`, `UserFriendlyError`, `FetchError`) and `@perses-dev/components` (`formatValue`).
-  - `/plugins/*` is proxied directly from the running Perses server so panel and datasource plugins stay dynamic.
-  - Embedded `<ViewDashboard>` and `<ViewExplore>` use `@perses-dev/*` Module Federation singletons with a tested ESM/`__esModule` interop contract (`ui/src/app/perses/federation-chunk.ts`); only major/minor plugin-system API changes require bumping `@perses-dev/*` in `ui/package.json`.
-- **Hardened Nginx + `njs` Gateway (`ui/deploy/nginx/`)**:
-  - Enforces server-side authentication, trusted-proxy header stripping (`$trusted_proxy` CIDR allowlist), structured JSON audit logging, and server-side tenant namespace scoping on `/proxy/*` (PromQL, LogsQL, Jaeger/Tempo) via `njs/audit.js`.
-  - Enforces admin-managed **Guest Role** + opaque `?share=<token>` public dashboard/panel embeds scoped to the published tenant namespace(s).
+- **Hardened Go BFF Gateway (`ui/gateway/`, `observability/bff`)**:
+  - Serves the static Vite SPA (`STATIC_DIR`) and proxies `/api/*`, `/proxy/*`, and `/plugins/*` to Perses with structured JSON audit logging (`internal/audit`), trusted-proxy forwarding controls, and `/healthz`.
+  - Exposes `GET /api/me` (resolved user identity, roles, and allowed tenant namespaces), `GET /api/public/branding` (unauthenticated login-page branding from Perses `GlobalVariable: site_branding_config`), and `GET/POST/DELETE /api/shares` (SHA-256 hashed opaque `?share=<token>` public dashboard embeds).
+  - Enforces server-side tenant namespace scoping on every `/proxy/*` request (`internal/proxy`): `prom-label-proxy` AST rewriting for PromQL, stripped & enforced `extra_filters` for VictoriaLogs LogsQL + SSE streaming `/select/logsql/tail`, and balanced-syntax TraceQL + server-side trace span verification (`TraceResponseMatchesNamespaces`).
+  - Uses a `client-go` Kubernetes informer (`internal/workspace`) to map OIDC subjects/groups to permitted `Workspace` / `Namespace` resources without shell loops or unauthenticated map files.
+- **Route-Level Bundle Splitting (`<PersesRuntimeBoundary>`)**:
+  - Heavy `@perses-dev/*` modules (`@perses-dev/dashboards`, `@perses-dev/explore`, `@perses-dev/plugin-system`) are lazy-loaded only on `/dashboards/*` and `/explore/metrics/*`, keeping `/login` and custom explorers (`/explore/logs`, `/explore/traces`, `/alerts`, `/hosts`, `/settings`) fast and lightweight.
+  - Embedded `<ViewDashboard>` and `<ViewExplore>` use `@perses-dev/*` Module Federation singletons with a tested ESM/`__esModule` interop contract (`ui/src/app/perses/federation-chunk.ts`).
 
 ---
 
 ## Features
 
-- **Unified Navigation & Dual Theme**: Crisp Light and Dark themes across MUI components and ECharts panels.
-- **Dynamic Site Branding & SSO Config Generator (`System → Site settings`)**: Customize the application name, subtitle/description, organization label, monogram badge, or upload a custom PNG/SVG/JPG/WebP logo directly in the UI (persisted cluster-wide in Perses `GlobalVariable` `site_branding_config` and cached locally for the login screen). Includes an **SSO & Identity Providers** panel to inspect active `/api/config` providers and generate ready-to-paste Helm `values.yaml` + Callback URI snippets for **Keycloak**, **Generic OIDC**, **Google**, and **GitHub**.
-- **Dual Authentication (OIDC / OAuth2 SSO + Native Fallback)**: Automatically renders configured SSO login buttons (`Sign in with <Provider Name>`) alongside native username/password authentication. *(Note: Perses separates native users from OAuth/OIDC users by username — e.g., keep `admin` as a local native break-glass account and sign in via SSO with your personal/company user, then assign roles under `Organization → Users`.)*
-- **UI-Driven Data Sources (`Integrations → Data sources`)**: Create, edit, delete, and live-probe both Global Datasources and Project Datasources directly in the UI — supports deploying with zero pre-configured datasources (`persesProvisioning.enabled=false`).
-- **Local Users & RBAC (`Organization → Users` & `Roles`)**: Create/edit/delete local native users, assign Global Roles and Per-Project Roles (`admin`, `editor`, `viewer`, or custom roles) to both native and SSO users, and manage GlobalRoles & Project Roles directly in the UI.
-- **Projects, Interactive Dashboards & Grafana Import (`Dashboards`)**: Create/delete Perses projects, create blank dashboards, clone existing dashboards, or import Perses JSON and **Grafana Dashboard JSON** (auto-detected and converted via Perses `/api/migrate`), plus interactive edit & save (`PUT /api/v1/projects/{p}/dashboards/{d}`) via embedded `@perses-dev/dashboards`.
+- **Unified Navigation & Dual Theme**: Crisp Light and Dark themes across MUI components and ECharts (`LiteEChart` + Perses panels), with zero hardcoded hex colors in feature modules and WCAG-verified contrast.
+- **Dynamic Site Branding & SSO Config Generator (`System → Site settings`)**: Customize the application name, subtitle, organization label, monogram badge, or upload a custom PNG/SVG/JPG/WebP logo directly in the UI (served unauthenticated via `GET /api/public/branding` for the login screen). Includes an **SSO & Identity Providers** panel to inspect `/api/config` providers and generate Helm `values.yaml` + Callback URI snippets for **Keycloak**, **Generic OIDC**, **Google**, and **GitHub** (with `disable_sign_up: true` by default).
+- **Query Activity Analytics (`System → Site settings → Query Activity`)**: Server-side VictoriaLogs `| stats` aggregation summarizing query throughput, latency percentiles (`p50`/`p95`), top actors, normalized query shapes, and recent failed requests.
+- **Dual Authentication (OIDC / OAuth2 SSO + Native Fallback)**: Renders configured SSO login buttons alongside native username/password authentication, with Keycloak RP-Initiated Logout and global `401` session-expiry redirect.
+- **UI-Driven Data Sources (`Integrations → Data sources`)**: Create, edit, delete, and live-probe Global and Project Datasources, Secrets, and Variables directly in the UI.
+- **Local Users & RBAC (`Organization → Users` & `Roles`)**: Manage local native users, Global Roles, Project Roles, and RoleBindings for both native and SSO users.
+- **Projects, Interactive Dashboards & Grafana Import (`Dashboards`)**: Create/delete Perses projects and folders, create or clone dashboards, or import Perses JSON and **Grafana Dashboard JSON** (converted via Perses `/api/migrate`), plus interactive edit & save via `@perses-dev/dashboards`.
 - **VictoriaLogs Explorer (`Explorer → Logs`)**:
-  - Multi-tab LogsQL query editor with cluster-wide shared custom presets (`GlobalVariable: log_presets_config`), dynamic datasource selector, and time range selector.
+  - Multi-tab LogsQL query editor with cluster-wide shared presets (`GlobalVariable: log_presets_config`), dynamic datasource selector, and time range / UTC toggle.
   - Server-side log level filtering (`Error`, `Warning`, `Info`, `Debug`, `Other`) and single-pass `switch()` stacked severity bar histogram with click-to-zoom bucket selection.
-  - **Keyset Cursor Pagination (`Latest`, `← Newer`, `Older →`)**: Keeps browser DOM/RAM flat while stepping through millions of logs.
-  - **Chunked Streaming Export**: Export up to 20,000 logs (CSV/JSON) or 50,000 logs (low-RAM JSONL/NDJSON) in 1,000-row batches with live progress and cancellation.
-  - Clean wrapping log stream, inline expandable structured fields (`▸` / `▾`), and a right-side **Log Detail Drawer** (`Small` / `Medium` / `Large`, **Table** / **JSON** tabs, clipboard copy, `+ filter` chips, and `↑` / `↓` / `Esc` keyboard navigation).
-- **Distributed Tracing (`Explorer → Traces`)**: Query Jaeger v1, Jaeger v2 (`/api/v3` OTLP JSON), VictoriaTraces, or Tempo datasources via Perses Proxy with service/operation/tag/duration filters, interactive span waterfall drawer, span attributes inspector, and one-click **Search in Logs** correlation.
-- **Embedded Perses Dashboards & Metrics Explorer**: Powered by `@perses-dev/dashboards`, `@perses-dev/explore`, `@perses-dev/plugin-system`, `@perses-dev/client`, and `@perses-dev/components`.
-- **Infrastructure Hosts & Configurable Alert Rules**: Real-time node CPU, memory, uptime, OS detection badges (Linux, Windows, macOS), Kubernetes node metadata, and NVIDIA DCGM GPU utilization queried from any configured Prometheus/VictoriaMetrics datasource, plus persistent Create/Edit/Delete/Enable-Disable alert rules (`GlobalVariable: alert_rules_config`) evaluated live against PromQL or LogsQL datasources and cluster events.
-- **Flexible Gateway Ingress**: Supports standard `HTTPRoute` or an optional dedicated-port HTTPS `ListenerSet` (`observabilityUi.listenerSet.enabled=true`) for IP-based access (e.g. `https://<LB_IP>:50811`) without external DNS.
+  - **SSE Live Tail** streamed through the Go BFF (`/select/logsql/tail`) alongside **Keyset Cursor Pagination (`Latest`, `← Newer`, `Older →`)** and virtualized row rendering.
+  - **Chunked Streaming Export** (CSV, JSON, and low-RAM JSONL/NDJSON) with progress and cancellation, plus an interactive **Log Detail Drawer** (`Table` / `JSON`, `+ filter` chips, and keyboard navigation).
+- **Distributed Tracing (`Explorer → Traces`)**: Query Jaeger v1, Jaeger v2 (`/api/v3` OTLP JSON), VictoriaTraces, or Tempo datasources with service/operation/tag/duration filters, virtualized span waterfall drawer, span attributes inspector, and one-click **Search in Logs** correlation.
+- **Infrastructure Hosts, On-Demand Checks & Backend Alerting**: Real-time node CPU, memory, uptime, OS badges, Kubernetes metadata, and NVIDIA DCGM GPU metrics (7 batched/filtered PromQL queries), **On-Demand Checks (Client-Evaluated)** (`GlobalVariable: alert_rules_config`), `vmalert` / Alertmanager backend rules, and Kubernetes Cluster Events.
+- **Flexible Gateway Ingress**: Supports standard `HTTPRoute` or an optional dedicated-port HTTPS `ListenerSet` (`observabilityUi.listenerSet.enabled=true`).
 
 ---
 
 ## Repository Layout
 
-```
+```text
 .
-├── .github/workflows/ci.yml    # Automated Vitest, ESLint, TypeScript & Vite build CI
+├── .github/workflows/ci.yml    # Go BFF (vet, test -race, build), UI (typecheck, lint --max-warnings=0, Vitest, build), & Helm lint CI
 ├── helm/
-│   └── perses-observability/   # Turnkey umbrella Helm chart (VictoriaLogs + VictoriaMetrics + Perses + UI)
+│   └── perses-observability/   # Turnkey umbrella Helm chart (VictoriaLogs + VictoriaMetrics + Perses + UI + NetworkPolicies)
 ├── template/
 │   └── docker/                 # Standalone Docker Compose template (Perses + UI + bootstrap.sh)
 ├── ui/
-│   ├── deploy/nginx/           # Hardened Nginx config & njs gateway (audit.js + Vitest tests)
+│   ├── e2e/                    # Playwright + @axe-core/playwright accessibility, theme, and UI E2E specs
+│   ├── gateway/                # Go BFF gateway (cmd/bff, internal/{audit,config,perses,promql,proxy,server,shares,workspace})
 │   ├── src/
-│   │   ├── app/                # App shell, layout, router, providers, Perses SDK federation interop
-│   │   ├── components/ui/      # Shared UI primitives (ViewStates, JsonViewer)
+│   │   ├── app/                # App shell, layout, router, providers, lazy <PersesRuntimeBoundary>
+│   │   ├── components/ui/      # Shared UI primitives (ViewStates, JsonViewer, LiteEChart, AppErrorBoundary)
 │   │   ├── features/           # Isolated feature modules (auth, dashboards, logs, metrics, traces, alerts, hosts, datasources, users, roles, site-settings, workspace)
-│   │   ├── lib/                # API clients, queryKeys, RBAC, workspace isolation, unit formatting, CSV/JSON export
-│   │   └── theme/              # Light/Dark MUI & ECharts theme
-│   └── Dockerfile              # Multi-stage Node 24 -> unprivileged Nginx 1.27 + njs image
+│   │   ├── lib/                # API clients, queryKeys, RBAC, workspace scoping, virtual windowing, unit formatting, export
+│   │   └── theme/              # Light/Dark MUI & ECharts theme tokens
+│   └── Dockerfile              # Multi-stage Node 24 + Go 1.24.4 -> Alpine 3.21 unprivileged BFF image (no .js.map shipped)
+├── LICENSE
+├── NOTICE
 └── README.md
 ```
 
@@ -99,7 +105,7 @@ helm dependency build
 ```
 
 ### 2. Deploy the Full Stack
-Override the default secrets and admin password before installing in shared environments:
+The chart enforces Helm `fail` guards against default/placeholder secrets. Override `persesAuth.nativeAdminPassword` and `persesAuth.encryptionKey` (plus any `vmauth` secrets if enabled) on install:
 
 ```bash
 helm upgrade --install observability ./helm/perses-observability \
@@ -113,9 +119,7 @@ helm upgrade --install observability ./helm/perses-observability \
 ```bash
 kubectl port-forward -n observability svc/observability-ui 8080:8080
 ```
-Open `http://localhost:8080` and sign in with:
-- **Username**: `admin` (from `persesAuth.nativeAdminUsername`)
-- **Password**: `changeme` (from `persesAuth.nativeAdminPassword`, override on install!)
+Open `http://localhost:8080` and sign in with `admin` (`persesAuth.nativeAdminUsername`) and the password you configured in `persesAuth.nativeAdminPassword`.
 
 ---
 
@@ -134,9 +138,9 @@ helm upgrade --install observability ./helm/perses-observability \
 This exposes OTLP gRPC (`4317`), OTLP HTTP (`4318`), and Query HTTP (`16686`) on `svc/jaeger.<namespace>.svc.cluster.local`.
 
 ### 2. Add the Trace Data Source in the UI
-No static provisioning is required. Go to **Integrations → Data sources → + Add data source**:
+Go to **Integrations → Data sources → + Add data source**:
 - **Plugin Kind**:
-  - `Jaeger / VictoriaTraces (JaegerDatasource)` — works with Jaeger v1 (`/api/services`), Jaeger v2 (`/api/v3/services` OTLP JSON), and VictoriaTraces (`/select/jaeger` or Jaeger-compatible query endpoint).
+  - `Jaeger / VictoriaTraces (JaegerDatasource)` — works with Jaeger v1 (`/api/services`), Jaeger v2 (`/api/v3/services` OTLP JSON), and VictoriaTraces (`/select/jaeger`).
   - `Tempo Traces (TempoDatasource)` — works with Grafana Tempo (`/api/search`).
 - **Endpoint URL** examples:
   - Jaeger in-cluster: `http://jaeger.observability.svc.cluster.local:16686`
@@ -144,48 +148,52 @@ No static provisioning is required. Go to **Integrations → Data sources → + 
 - Click **Test** to verify live connectivity, then open **Explorer → Traces**.
 
 ### 3. Instrumenting Applications (OTLP)
-Any service exporting OpenTelemetry traces to the collector/Jaeger OTLP receiver automatically appears in the **Service** dropdown in **Explorer → Traces**:
-
 ```bash
 OTEL_SERVICE_NAME=my-service
 OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger.observability.svc.cluster.local:4318
 OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 ```
 
-- **Log Correlation (`Search in Logs`)**: Clicking **Search in Logs** inside the Span Waterfall Drawer opens **Explorer → Logs** pre-filled with the selected `traceId`. Matching logs appear whenever your application logger (or OTel log bridge) includes the `trace_id` in structured JSON fields or the log message.
+Clicking **Search in Logs** inside the Span Waterfall Drawer opens **Explorer → Logs** pre-filled with the selected `traceId`.
 
 ---
 
-## Multi-Tenancy, OIDC Viewer Mode & Workspace Scoping
+## Multi-Tenancy, RBAC & Scoped Public Shares
 
-### 1. Viewer-Only Role (Query & View Without Admin/Write Access)
+### 1. Role-Based UI & API Access
 All write/admin UI controls are gated by Perses RBAC permissions (`/api/v1/users/{username}/permissions`):
 - **Organization (`Users`, `Roles`)** and **System → Site settings** are hidden from non-admin users.
-- **Dashboards** opens in read-only mode (`isReadonly`), hiding **New project**, **New dashboard**, **Edit**, **Clone**, and **Delete**.
-- **Integrations → Data sources** and **Alerting → Rules** stay read-only, hiding **Add / Edit / Delete** buttons.
+- **Dashboards** opens in read-only mode (`isReadonly`) for viewers, hiding **New project**, **New dashboard**, **Edit**, **Clone**, and **Delete**.
+- **Integrations → Data sources** and **Alerting → On-Demand Checks** stay read-only, hiding write actions.
 - **Explorer (`Metrics`, `Logs`, `Traces`)** and **Infrastructure (`Hosts`, `Events`)** remain open for querying.
 
-To grant OIDC users Viewer access automatically on first login, either:
-- **Option A (Per-workspace isolation)**: Assign the user a Perses Project `RoleBinding` (e.g. `viewer` role with `read` on `Dashboard`, `Datasource`, `Variable`) on their specific Project under **Organization → Users** (or via Perses API `/api/v1/projects/{project}/rolebindings`).
-- **Option B (Viewer-by-default for all OIDC users)**: Uncomment the `guest_permissions` block in `helm/perses-observability/values.yaml` (`actions: ["read"]`, `scopes: ["Project", "Dashboard", "Datasource", "GlobalDatasource", "Variable"]`).
+To grant OIDC users Viewer access, assign a Perses Project `RoleBinding` (e.g., `viewer`) on their specific Project under **Organization → Users** (or via `/api/v1/projects/{project}/rolebindings`).
 
 ### 2. Server-Side Tenant Isolation & Workspace Scoping
-- **Standalone Docker / non-Kubernetes**: Works with zero namespace assumptions. Perses **Projects** are the native isolation boundary.
-- **Kubernetes / OtterScale Workspace Isolation**: When `/tmp/workspace-map.json` is mounted (supporting both `WorkspaceList` and `NamespaceList` formats, as well as OIDC subject UUID matching), **both** the React UI and the Nginx `njs` gateway (`ui/deploy/nginx/njs/audit.js`) verify the caller's Perses permissions and automatically inject tenant namespace filters into every `/proxy/*` PromQL, LogsQL, and Jaeger/Tempo query. Admin users remain unscoped.
-- **Admin-Managed Guest Role & Scoped Public Embeds**:
-  - In **System → Site settings → Role View Permissions**, enable **Dashboards (Overview)** for the `guest` role (disabled by default).
-  - In any dashboard's **Share & Embed** modal, site admins can select **Public (Guest Role + Token)**, pick a **Tenant Namespace Scope** (`*` or a specific namespace), and publish or revoke an opaque `?share=<token>` link (stored in Perses `GlobalVariable` `perses_ui_public_shares`).
-  - Nginx `njs` validates `X-Perses-Share-Token` against `role_view_permissions_config` and `perses_ui_public_shares`, permits read-only `/api/v1/` access strictly for that shared dashboard and its datasources/variables, and enforces the token's `allowedNamespaces` on every `/proxy/` query.
+- **Standalone Docker / non-Kubernetes**: Works with zero namespace assumptions; Perses **Projects** are the isolation boundary.
+- **Kubernetes Workspace Isolation**: When `workspaceIsolation.enabled=true`, the Go BFF (`internal/workspace`) watches Kubernetes `Workspace` / `Namespace` resources via `client-go`, resolves the caller's permitted namespaces on `GET /api/me`, and enforces namespace scoping server-side on every `/proxy/*` PromQL, LogsQL, and TraceQL/trace-by-ID request (`internal/proxy`). Admin users remain unscoped.
+- **Scoped Public Dashboard Shares**:
+  - Site admins can publish or revoke opaque `?share=<token>` links from any dashboard's **Share & Embed** modal, pinned to specific tenant namespace(s).
+  - The Go BFF (`internal/shares`) stores SHA-256 hashed tokens and validates `X-Perses-Share-Token` server-side, permitting read-only access strictly for that shared dashboard and its datasources/variables while enforcing the token's `allowedNamespaces` on every `/proxy/*` query.
 
 ---
 
-## Building & Testing the Custom UI Container
+## Building & Testing
 
+### Container Image
 ```bash
-docker build -t ghcr.io/observability/observability-ui:v1.1.48 ./ui
+docker build -t ghcr.io/observability/observability-ui:v1.3.0 ./ui
 ```
 
-### Local UI Development & Quality Checks
+### Go BFF Gateway (`ui/gateway`)
+```bash
+cd ui/gateway
+go vet ./...
+go test -race ./...
+CGO_ENABLED=0 go build -o /tmp/bff ./cmd/bff
+```
+
+### Frontend UI (`ui`)
 Run a Perses backend locally (default `http://localhost:8080`) or update the proxy target in `ui/vite.config.ts`, then:
 
 ```bash
@@ -194,9 +202,9 @@ npm ci
 npm run dev
 
 # Verification suite
-npm test          # Vitest unit tests (workspace isolation, njs gateway, logs, units, public shares, SDK interop)
-npm run lint      # ESLint + feature-boundary enforcement
-npm run typecheck # TypeScript --noEmit
-npm run build     # Production Vite bundle
+npm run typecheck  # TypeScript --noEmit
+npm run lint       # ESLint --max-warnings=0 + feature-boundary enforcement
+npm test           # Vitest unit & component tests
+npm run build      # Production Vite bundle
+CI=true npm run test:e2e  # Playwright + axe-core E2E & accessibility suite
 ```
-
