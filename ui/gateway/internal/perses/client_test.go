@@ -458,3 +458,115 @@ func TestVerifyCallerResolvesUserSubjectsViaServiceAccount(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyCallerLookupUserSubjectsFallbacks(t *testing.T) {
+	t.Run("falls back to caller creds when service account gets 403", func(t *testing.T) {
+		var saCalls, callerCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/config":
+				_ = json.NewEncoder(w).Encode(map[string]any{"security": map[string]any{"enable_auth": true}})
+			case "/api/auth/providers/native/login":
+				_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "sa-token", "refresh_token": "sa-refresh"})
+			case "/api/v1/users/adminuser/permissions":
+				_ = json.NewEncoder(w).Encode(PermissionsMap{"*": {{Scopes: []string{"*"}, Actions: []string{"*"}}}})
+			case "/api/v1/users/adminuser":
+				if r.Header.Get("Authorization") == "Bearer sa-token" {
+					saCalls.Add(1)
+					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
+				callerCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"spec": map[string]any{"firstName": "Admin", "lastName": "User"},
+				})
+			case "/api/v1/globalrolebindings":
+				_ = json.NewEncoder(w).Encode([]map[string]any{})
+			case "/api/v1/globalvariables/role_view_permissions_config":
+				http.NotFound(w, r)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		u, _ := url.Parse(srv.URL)
+		client := NewClient(Options{
+			UpstreamURL:     u,
+			HTTPClient:      srv.Client(),
+			ServiceUsername: "perses-bff-reader",
+			ServicePassword: "reader-password",
+		})
+		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		req.AddCookie(&http.Cookie{Name: "jwtPayload", Value: makeTestJWT(map[string]any{"usr": "adminuser"})})
+		req.AddCookie(&http.Cookie{Name: "jwtSignature", Value: "admin-sig"})
+
+		id, err := client.VerifyCaller(context.Background(), req, false)
+		if err != nil {
+			t.Fatalf("VerifyCaller failed: %v", err)
+		}
+		if saCalls.Load() != 1 || callerCalls.Load() != 1 {
+			t.Fatalf("expected 1 SA call and 1 caller fallback call, got sa=%d caller=%d", saCalls.Load(), callerCalls.Load())
+		}
+		found := false
+		for _, s := range id.Subjects {
+			if s == "Admin User" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("expected fallback subject %q in %v", "Admin User", id.Subjects)
+		}
+	})
+
+	t.Run("degrades gracefully when service account gets 500", func(t *testing.T) {
+		var callerCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/config":
+				_ = json.NewEncoder(w).Encode(map[string]any{"security": map[string]any{"enable_auth": true}})
+			case "/api/auth/providers/native/login":
+				_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "sa-token", "refresh_token": "sa-refresh"})
+			case "/api/v1/users/viewer/permissions":
+				_ = json.NewEncoder(w).Encode(PermissionsMap{"*": {{Scopes: []string{"Dashboard"}, Actions: []string{"read"}}}})
+			case "/api/v1/users/viewer":
+				if r.Header.Get("Authorization") == "Bearer sa-token" {
+					http.Error(w, "internal error", http.StatusInternalServerError)
+					return
+				}
+				callerCalls.Add(1)
+				http.Error(w, "forbidden", http.StatusForbidden)
+			case "/api/v1/globalrolebindings":
+				_ = json.NewEncoder(w).Encode([]map[string]any{})
+			case "/api/v1/globalvariables/role_view_permissions_config":
+				http.NotFound(w, r)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		u, _ := url.Parse(srv.URL)
+		client := NewClient(Options{
+			UpstreamURL:     u,
+			HTTPClient:      srv.Client(),
+			ServiceUsername: "perses-bff-reader",
+			ServicePassword: "reader-password",
+		})
+		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		req.AddCookie(&http.Cookie{Name: "jwtPayload", Value: makeTestJWT(map[string]any{"usr": "viewer"})})
+		req.AddCookie(&http.Cookie{Name: "jwtSignature", Value: "viewer-sig"})
+
+		id, err := client.VerifyCaller(context.Background(), req, false)
+		if err != nil {
+			t.Fatalf("VerifyCaller should succeed on lookup 500, got: %v", err)
+		}
+		if callerCalls.Load() != 0 {
+			t.Errorf("expected 0 caller fallback calls on SA 500, got %d", callerCalls.Load())
+		}
+		if len(id.Subjects) != 1 || id.Subjects[0] != "viewer" {
+			t.Errorf("expected [viewer], got %v", id.Subjects)
+		}
+	})
+}
