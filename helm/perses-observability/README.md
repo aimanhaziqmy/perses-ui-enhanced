@@ -12,7 +12,7 @@ Turnkey Kubernetes Helm chart bundling the complete **Perses + VictoriaMetrics +
 | **VictoriaMetrics Single** | `victoria-metrics-single` (`0.51.0`) | Time-series metrics DB & PromQL scraper (`node-exporter`, `kube-state-metrics`, `dcgm-exporter`, `cAdvisor`) |
 | **Perses Backend** | `perses` (`0.24.0`, app `v0.55.1`) | Untouched upstream Go backend with auth, RBAC, dashboards & plugin serving |
 | **Enhanced UI Shell** | `observability-ui` | Custom React UI + hardened Go BFF gateway enforcing auth, tenant namespace scoping, and guest share tokens |
-| **Optional `vmauth` & `oauth2-proxy`** | Disabled by default | Multi-tenant LogQL proxy & OIDC reverse-proxy gate |
+| **`vmauth` & `oauth2-proxy`** | `vmauth.enabled: true`; `oauth2Proxy.enabled: false` | `vmauth` auth/denylist proxy (enabled by default) & optional `oauth2-proxy` OIDC gate for VMUI |
 
 ---
 
@@ -69,7 +69,7 @@ helm upgrade --install observability . \
 | `persesProvisioning.seedDatasources` | `true` | Seed starter `VictoriaMetrics` and `VictoriaLogs` GlobalDatasources when `persesProvisioning.enabled` is `true` |
 | `persesProvisioning.seedProjects` | `true` | Seed starter project (`persesProvisioning.projectName`) when `persesProvisioning.enabled` is `true` |
 | `persesProvisioning.seedDashboards` | `true` | Seed starter dashboards when `persesProvisioning.enabled` and `seedProjects` are `true` |
-| `perses.config.security.authentication.disable_sign_up` | `false` | Allow creating local native users via the UI / `/api/v1/users` |
+| `perses.config.security.authentication.disable_sign_up` | `true` | Disable self-service local user sign-up via the UI / `/api/v1/users` (admins manage users & SSO) |
 | `perses.config.security.cookie.secure` | `false` | Set to `true` when exposed over HTTPS |
 | `observabilityUi.enabled` | `true` | Deploy `observability-ui` frontend container |
 | `observabilityUi.image.repository` | `ghcr.io/observability/observability-ui` | Custom UI container image repository |
@@ -77,9 +77,9 @@ helm upgrade --install observability . \
 
 ---
 
-## Public Embeds & Guest Role Notes
+## Public Embeds & Scoped Share Tokens
 
-To enable admin-managed public dashboard/panel embeds (`?share=<token>`):
-1. Ensure Perses `perses.config.security.authorization.provider.native.guest_permissions` grants `read` on `GlobalVariable`, `Project`, `Dashboard`, `Datasource`, `GlobalDatasource`, and `Variable`.
-2. In the UI under **System → Site settings → Role View Permissions**, enable **Dashboards (Overview)** for the `guest` role (disabled by default).
-3. In a dashboard's **Share & Embed** modal, select **Public (Guest Role + Token)**, pick the tenant namespace scope (`*` or a specific namespace), and click **Publish Public Link**.
+Admin-managed public dashboard/panel embeds (`?share=<token>`) are served through the Go BFF without enabling Perses `guest` permissions:
+1. The Go BFF authenticates public share requests server-side using the dedicated read-only `perses-bff-reader` service account (`persesAuth.bffReaderUsername` / `persesAuth.bffReaderPassword`, provisioned when `persesProvisioning.bootstrapUsers` is `true`).
+2. Share tokens are stored as SHA-256 hashes in the Kubernetes Secret `observabilityUi.publicShares.secretName` (default `perses-ui-public-shares`) and validated via `X-Perses-Share-Token` strictly for the shared dashboard and its datasources/variables, enforcing the token's pinned namespace(s) on every `/proxy/*` query.
+3. In a dashboard's **Share & Embed** modal (admin only), select **Public (Scoped Share Token)**, choose an explicit tenant namespace scope, and click **Publish Public Link** (the raw token is displayed once upon creation).

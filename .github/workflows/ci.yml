@@ -21,6 +21,7 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: CGO_ENABLED=0 go build ./cmd/bff
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest && govulncheck ./...
 
   ui:
     runs-on: ubuntu-latest
@@ -39,6 +40,8 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: CI=true npm run test:e2e
 
   helm:
     runs-on: ubuntu-latest
@@ -56,3 +59,9 @@ jobs:
             exit 1
           fi
       - run: helm template test-release helm/perses-observability --set security.allowInsecureDefaults=true >/dev/null
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build ./ui

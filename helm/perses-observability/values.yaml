@@ -409,7 +409,7 @@ observabilityUi:
   replicaCount: 1
   image:
     repository: ghcr.io/observability/observability-ui
-    tag: "v1.3.0"
+    tag: "v1.3.6"
     pullPolicy: IfNotPresent
   service:
     type: ClusterIP

@@ -1,10 +1,10 @@
 # Standalone Docker Template (`Perses + observability-ui`)
 
-Run **Perses** (`v0.55.1`) and **`observability-ui`** (`v1.1.49`) locally in Docker / WSL without Kubernetes.
+Run **Perses** (`v0.55.1`) and **`observability-ui`** (`v1.3.6`) locally in Docker / WSL without Kubernetes.
 
 ## Files
 
-- `docker-compose.yml` — Runs `persesdev/perses:v0.55.1` + `observability-ui:v1.1.49` on a shared `obs-net` bridge network.
+- `docker-compose.yml` — Runs `persesdev/perses:v0.55.1` + `observability-ui:v1.3.6` on a shared `obs-net` bridge network.
 - `config.yml` — Enables Perses native authentication (`enable_auth: true`, `enable_native: true`, `cookie.secure: false` for `http://localhost:8080`).
 - `bootstrap.sh` — Generates `.env` (`PERSES_SECURITY_ENCRYPTION_KEY`), starts the stack, creates the initial `admin` user, and seeds the `admin` `GlobalRole` + `GlobalRoleBinding` in the `perses-data` volume.
 

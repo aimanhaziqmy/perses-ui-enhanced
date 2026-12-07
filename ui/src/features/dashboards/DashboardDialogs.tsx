@@ -638,7 +638,7 @@ export function DashboardDialogs({
                     {activePublicShare && !createdShareToken && (
                       <Alert severity="info">
                         An active public share exists (scope:{' '}
-                        <strong>{activePublicShare.allowedNamespaces.join(', ') || '*'}</strong>, created by{' '}
+                        <strong>{activePublicShare.allowedNamespaces.join(', ') || 'none'}</strong>, created by{' '}
                         {activePublicShare.createdBy || 'admin'}). Share tokens are shown once upon creation — click{' '}
                         <strong>Regenerate Link</strong> to issue a new token URL or <strong>Revoke Link</strong> to
                         disable access.
@@ -651,7 +651,7 @@ export function DashboardDialogs({
                       </Alert>
                     )}
                     {shareError && <Alert severity="error">{shareError}</Alert>}
-                    {workspaceIsolationEnabled && availableNamespaces.length === 0 ? (
+                    {availableNamespaces.length === 0 ? (
                       <TextField
                         label="Tenant Namespace Scope"
                         size="small"
@@ -660,7 +660,11 @@ export function DashboardDialogs({
                         value={shareNamespaceScope}
                         onChange={(e) => onChangeShareNamespaceScope(e.target.value)}
                         disabled={shareSaving}
-                        helperText="Workspace isolation requires an explicit namespace (wildcard * is disabled)."
+                        helperText={
+                          workspaceIsolationEnabled
+                            ? 'Workspace isolation requires an explicit namespace (wildcard * is disabled).'
+                            : 'No Kubernetes namespaces discovered. Enter an explicit namespace (wildcard * is not supported for public shares).'
+                        }
                       />
                     ) : (
                       <FormControl size="small" fullWidth>
@@ -672,7 +676,6 @@ export function DashboardDialogs({
                           onChange={(e) => onChangeShareNamespaceScope(e.target.value)}
                           disabled={shareSaving}
                         >
-                          {!workspaceIsolationEnabled && <MenuItem value="*">All namespaces (*)</MenuItem>}
                           {availableNamespaces.map((ns) => (
                             <MenuItem key={ns} value={ns}>
                               {ns}

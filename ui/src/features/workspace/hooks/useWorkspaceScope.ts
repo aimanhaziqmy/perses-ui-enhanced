@@ -41,7 +41,6 @@ export function useWorkspaceScope({
   const userWorkspaces = useMemo(() => workspaces ?? [], [workspaces]);
   const allWorkspaceNamespaces = useMemo(() => availableNamespaces ?? [], [availableNamespaces]);
   const isNamespaceScoped = Boolean(workspaceIsolationEnabled && authEnabled && !isSiteAdmin);
-  const loadingWorkspaceMap = false;
 
   const activeScopedNamespaces = useMemo<string[] | null>(() => {
     if (!isNamespaceScoped) return null;
@@ -130,7 +129,6 @@ export function useWorkspaceScope({
   }, [searchParams]);
 
   return {
-    loadingWorkspaceMap,
     userWorkspaces,
     allWorkspaceNamespaces,
     isNamespaceScoped,

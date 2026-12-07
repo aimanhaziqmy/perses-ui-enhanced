@@ -146,7 +146,6 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
   const defaultAllowedPath = useMemo(() => getDefaultRouteForAllowedViews(allowedViews), [allowedViews]);
 
   const {
-    loadingWorkspaceMap,
     userWorkspaces,
     allWorkspaceNamespaces,
     isNamespaceScoped,
@@ -275,7 +274,7 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
         )}
 
         <Box component="main" sx={{ flex: 1, p: isEmbedRoute || isFullscreen ? 0 : { xs: 1.5, md: 2 }, minHeight: 0 }}>
-          {isNamespaceScoped && !loadingWorkspaceMap && userWorkspaces.length === 0 && (
+          {isNamespaceScoped && userWorkspaces.length === 0 && (
             <Alert severity="warning" sx={{ mb: 1.5 }}>
               No Kubernetes workspace namespace is assigned to account <strong>{currentUsername}</strong> yet. Metrics and
               logs are restricted until a workspace membership is granted.

@@ -182,7 +182,7 @@ To grant OIDC users Viewer access, assign a Perses Project `RoleBinding` (e.g., 
 
 ### Container Image
 ```bash
-docker build -t ghcr.io/observability/observability-ui:v1.3.0 ./ui
+docker build -t ghcr.io/observability/observability-ui:v1.3.6 ./ui
 ```
 
 ### Go BFF Gateway (`ui/gateway`)

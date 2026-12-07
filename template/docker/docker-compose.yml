@@ -16,7 +16,7 @@ services:
     build:
       context: ../../ui
       dockerfile: Dockerfile
-    image: observability-ui:v1.1.49
+    image: observability-ui:v1.3.6
     container_name: observability-ui
     restart: unless-stopped
     depends_on:

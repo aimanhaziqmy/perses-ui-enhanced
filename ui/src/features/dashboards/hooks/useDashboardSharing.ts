@@ -12,15 +12,21 @@ import {
 } from '@/lib/api/publicShares';
 import { queryKeys } from '@/lib/api/queryKeys';
 
+export function validateShareNamespaceScope(scope: string): string | null {
+  const trimmed = scope.trim();
+  if (!trimmed || trimmed === '*') {
+    return 'Select an explicit namespace scope before publishing.';
+  }
+  return null;
+}
+
 export function useDashboardSharing({
   isEmbed,
   isSiteAdmin,
-  workspaceIsolationEnabled,
   availableNamespaces,
 }: {
   isEmbed: boolean;
   isSiteAdmin: boolean;
-  workspaceIsolationEnabled: boolean;
   availableNamespaces: string[];
 }) {
   const queryClient = useQueryClient();
@@ -38,7 +44,7 @@ export function useDashboardSharing({
   const [sharePanelKey, setSharePanelKey] = useState<string>('');
   const [shareVisibility, setShareVisibility] = useState<'private' | 'public'>('private');
   const [shareBare, setShareBare] = useState<boolean>(false);
-  const [shareNamespaceScope, setShareNamespaceScope] = useState<string>('*');
+  const [shareNamespaceScope, setShareNamespaceScope] = useState<string>('');
   const [shareSaving, setShareSaving] = useState<boolean>(false);
   const [shareError, setShareError] = useState<string | null>(null);
   const [shareCopied, setShareCopied] = useState<'url' | 'iframe' | null>(null);
@@ -56,9 +62,9 @@ export function useDashboardSharing({
 
   useEffect(() => {
     if (activePublicShare) {
-      setShareNamespaceScope(activePublicShare.allowedNamespaces[0] || (workspaceIsolationEnabled ? '' : '*'));
+      setShareNamespaceScope(activePublicShare.allowedNamespaces[0] || '');
     }
-  }, [activePublicShare, workspaceIsolationEnabled]);
+  }, [activePublicShare]);
 
   const openShareModal = (projectName: string, dash: DashboardResource) => {
     setShareTarget({ project: projectName, dashboard: dash });
@@ -67,7 +73,7 @@ export function useDashboardSharing({
     setSharePanelKey(firstPanel);
     setShareVisibility('private');
     setShareBare(false);
-    setShareNamespaceScope(availableNamespaces[0] || (workspaceIsolationEnabled ? '' : '*'));
+    setShareNamespaceScope(availableNamespaces[0] || '');
     setShareError(null);
     setShareCopied(null);
     setCreatedShareToken(null);
@@ -80,8 +86,9 @@ export function useDashboardSharing({
       return;
     }
     const trimmedScope = shareNamespaceScope.trim();
-    if (!trimmedScope || (workspaceIsolationEnabled && trimmedScope === '*')) {
-      setShareError('Select an explicit namespace scope before publishing.');
+    const validationError = validateShareNamespaceScope(trimmedScope);
+    if (validationError) {
+      setShareError(validationError);
       return;
     }
     setShareSaving(true);

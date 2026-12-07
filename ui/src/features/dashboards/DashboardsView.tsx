@@ -254,7 +254,6 @@ export function DashboardsView({
   const sharing = useDashboardSharing({
     isEmbed,
     isSiteAdmin,
-    workspaceIsolationEnabled,
     availableNamespaces,
   });
 
