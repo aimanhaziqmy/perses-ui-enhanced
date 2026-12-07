@@ -360,3 +360,101 @@ func TestVerifyCallerAdversarialImpersonationAndElevation(t *testing.T) {
 		t.Fatalf("path traversal actor: got %v, want ErrUnauthenticated", err)
 	}
 }
+
+func TestVerifyCallerResolvesUserSubjectsViaServiceAccount(t *testing.T) {
+	var callerUserCalls atomic.Int32
+	var saUserCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/config":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"security": map[string]any{"enable_auth": true},
+			})
+
+		case "/api/auth/providers/native/login":
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"access_token":  "sa-token",
+				"refresh_token": "sa-refresh",
+			})
+
+		case "/api/v1/users/viewer/permissions":
+			if r.Header.Get("Cookie") == "" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(PermissionsMap{
+				"*": {{Scopes: []string{"Dashboard"}, Actions: []string{"read"}}},
+			})
+
+		case "/api/v1/users/viewer":
+			if r.Header.Get("Authorization") != "Bearer sa-token" {
+				callerUserCalls.Add(1)
+				http.Error(w, "forbidden: missing User:read permission", http.StatusForbidden)
+				return
+			}
+			saUserCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"spec": map[string]any{
+					"firstName": "viewer",
+					"lastName":  "infra",
+					"oauthProviders": []map[string]any{
+						{"subject": "viewer-oidc-sub", "email": "viewer@example.com"},
+					},
+				},
+			})
+
+		case "/api/v1/globalrolebindings":
+			_ = json.NewEncoder(w).Encode([]map[string]any{})
+
+		case "/api/v1/globalvariables/role_view_permissions_config":
+			http.NotFound(w, r)
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	client := NewClient(Options{
+		UpstreamURL:     u,
+		HTTPClient:      srv.Client(),
+		ServiceUsername: "perses-bff-reader",
+		ServicePassword: "reader-password",
+	})
+
+	viewerReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	viewerReq.AddCookie(&http.Cookie{Name: "jwtPayload", Value: makeTestJWT(map[string]any{"usr": "viewer"})})
+	viewerReq.AddCookie(&http.Cookie{Name: "jwtSignature", Value: "viewer-sig"})
+
+	id, err := client.VerifyCaller(context.Background(), viewerReq, false)
+	if err != nil {
+		t.Fatalf("VerifyCaller(viewer) failed: %v", err)
+	}
+	if id.Username != "viewer" || id.IsSiteAdmin {
+		t.Fatalf("unexpected identity: %+v", id)
+	}
+	if callerUserCalls.Load() != 0 {
+		t.Errorf("expected 0 caller-authenticated /api/v1/users/viewer calls, got %d", callerUserCalls.Load())
+	}
+	if saUserCalls.Load() != 1 {
+		t.Errorf("expected 1 service-account /api/v1/users/viewer call, got %d", saUserCalls.Load())
+	}
+
+	wantSubjects := map[string]bool{
+		"viewer":             true,
+		"viewer infra":       true,
+		"viewer-oidc-sub":    true,
+		"viewer@example.com": true,
+	}
+	gotSubjects := make(map[string]bool, len(id.Subjects))
+	for _, s := range id.Subjects {
+		gotSubjects[s] = true
+	}
+	for want := range wantSubjects {
+		if !gotSubjects[want] {
+			t.Errorf("missing expected subject %q in %v", want, id.Subjects)
+		}
+	}
+}

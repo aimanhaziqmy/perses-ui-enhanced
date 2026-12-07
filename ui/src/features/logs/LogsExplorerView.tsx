@@ -122,7 +122,10 @@ export function LogsExplorerView({
     let q = injectLogsQLFilter(debouncedQuery, levelExpr);
     if (lockedNamespace) {
       const escapedNs = lockedNamespace.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-      q = injectLogsQLFilter(q, `kubernetes.namespace_name:="${escapedNs}"`);
+      q = injectLogsQLFilter(
+        q,
+        `(kubernetes.pod_namespace:="${escapedNs}" OR kubernetes.namespace_name:="${escapedNs}")`,
+      );
     }
     return q;
   }, [debouncedQuery, activeTab.selectedLevels, lockedNamespace]);

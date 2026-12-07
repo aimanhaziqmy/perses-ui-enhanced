@@ -110,7 +110,6 @@ describe('System variable filtering & Variable resource building', () => {
       'log_presets_config',
       'alert_rules_config',
       'role_view_permissions_config',
-      'perses_ui_public_shares',
       'explorer_defaults_config',
     ]);
 

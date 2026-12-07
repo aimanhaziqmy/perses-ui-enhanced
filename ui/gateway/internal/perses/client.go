@@ -965,16 +965,30 @@ func (c *Client) InvalidateMetadataCaches() {
 }
 
 func (c *Client) lookupUserSubjects(ctx context.Context, actor string, creds *CallerCredentials) []string {
-	userURL := c.baseURL.String() + "/api/v1/users/" + url.PathEscape(actor)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, userURL, nil)
-	if err != nil {
-		return nil
-	}
-	req.Header.Set("Accept", "application/json")
-	applyCallerCredentials(req, creds)
+	userPath := "/api/v1/users/" + url.PathEscape(actor)
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
+	var resp *http.Response
+	var err error
+	if c.serviceUsername != "" && c.servicePassword != "" {
+		resp, err = c.DoServiceAccountGET(ctx, userPath)
+		if err == nil && resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			resp = nil
+		}
+	}
+
+	if resp == nil && creds != nil {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL.String()+userPath, nil)
+		if reqErr != nil {
+			return nil
+		}
+		req.Header.Set("Accept", "application/json")
+		applyCallerCredentials(req, creds)
+		resp, err = c.httpClient.Do(req)
+	}
+
+	if err != nil || resp == nil {
 		return nil
 	}
 	defer resp.Body.Close()

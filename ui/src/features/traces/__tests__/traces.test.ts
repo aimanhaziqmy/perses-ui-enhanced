@@ -433,4 +433,56 @@ describe('traces API & normalization', () => {
     expect(await fetchTraceOperations(TEMPO_TARGET, 'api')).toEqual([]);
     expect(mockFetch).not.toHaveBeenCalled();
   });
+
+  it('normalizeOtlpResourceSpans maps OTLP span events to TraceSpan.logs', () => {
+    const traces = normalizeOtlpResourceSpans([
+      {
+        resource: {
+          attributes: [{ key: 'service.name', value: { stringValue: 'checkout' } }],
+        },
+        scopeSpans: [
+          {
+            spans: [
+              {
+                traceId: 'otlp-ev-1',
+                spanId: 'span-1',
+                name: 'POST /checkout',
+                startTimeUnixNano: '1700000000000000000',
+                endTimeUnixNano: '1700000000100000000',
+                events: [
+                  {
+                    timeUnixNano: '1700000000025000000',
+                    name: 'exception',
+                    attributes: [
+                      { key: 'exception.type', value: { stringValue: 'TimeoutError' } },
+                      { key: 'retry.attempt', value: { intValue: 2 } },
+                    ],
+                  },
+                  {
+                    attributes: [{ key: 'note', value: { boolValue: true } }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+
+    expect(traces).toHaveLength(1);
+    expect(traces[0].spans[0].logs).toEqual([
+      {
+        timestampUs: 1700000000025000,
+        fields: [
+          { key: 'event', value: 'exception' },
+          { key: 'exception.type', value: 'TimeoutError' },
+          { key: 'retry.attempt', value: '2' },
+        ],
+      },
+      {
+        timestampUs: 1700000000000000,
+        fields: [{ key: 'note', value: 'true' }],
+      },
+    ]);
+  });
 });

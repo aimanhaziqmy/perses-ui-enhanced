@@ -203,6 +203,12 @@ interface RawOtlpAttr {
   };
 }
 
+interface RawOtlpEvent {
+  timeUnixNano?: string | number;
+  name?: string;
+  attributes?: RawOtlpAttr[];
+}
+
 interface RawOtlpSpan {
   traceId?: string;
   spanId?: string;
@@ -211,6 +217,7 @@ interface RawOtlpSpan {
   startTimeUnixNano?: string | number;
   endTimeUnixNano?: string | number;
   attributes?: RawOtlpAttr[];
+  events?: RawOtlpEvent[];
   status?: { code?: number | string; message?: string };
 }
 
@@ -265,6 +272,18 @@ export function normalizeOtlpResourceSpans(resourceSpans: RawOtlpResourceSpans[]
         const endUs = nanoToUs(s.endTimeUnixNano);
         const durUs = Math.max(0, endUs - startUs);
         const tags = otlpAttrsToTags(s.attributes);
+        const logs: TraceLogEvent[] = (s.events ?? []).map((ev) => {
+          const fields: TraceTag[] = [];
+          if (ev.name) {
+            fields.push({ key: 'event', value: String(ev.name) });
+          }
+          fields.push(...otlpAttrsToTags(ev.attributes));
+          const hasEventTs = ev.timeUnixNano !== undefined && ev.timeUnixNano !== null && ev.timeUnixNano !== '';
+          return {
+            timestampUs: hasEventTs ? nanoToUs(ev.timeUnixNano) : startUs,
+            fields,
+          };
+        });
         const statusCode = s.status?.code;
         const statusErr = statusCode === 2 || String(statusCode ?? '').toUpperCase() === 'STATUS_CODE_ERROR';
         const hasError =
@@ -296,6 +315,7 @@ export function normalizeOtlpResourceSpans(resourceSpans: RawOtlpResourceSpans[]
           hasError,
           tags,
           processTags,
+          logs,
         });
       }
     }

@@ -626,6 +626,20 @@ func TestStaticSPAServingSecurityHeadersAndGzip(t *testing.T) {
 		if h.Get("X-Frame-Options") != "SAMEORIGIN" {
 			t.Errorf("X-Frame-Options = %q", h.Get("X-Frame-Options"))
 		}
+		csp := h.Get("Content-Security-Policy")
+		for _, directive := range []string{
+			"default-src 'self'",
+			"script-src 'self'",
+			"style-src 'self' 'unsafe-inline'",
+			"img-src 'self' data: blob:",
+			"connect-src 'self'",
+			"object-src 'none'",
+			"frame-ancestors 'self'",
+		} {
+			if !strings.Contains(csp, directive) {
+				t.Errorf("Content-Security-Policy %q missing directive %q", csp, directive)
+			}
+		}
 	}
 
 	// 1. SPA fallback route with gzip
@@ -675,5 +689,48 @@ func TestStaticSPAServingSecurityHeadersAndGzip(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if strings.Contains(rec.Body.String(), "root:") {
 		t.Fatal("path traversal leaked content")
+	}
+}
+
+func TestRecoverMiddlewareReturns500JSON(t *testing.T) {
+	handler := withSecurityHeaders(recoverMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic("boom")
+	})))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	if rec.Header().Get("Content-Security-Policy") == "" {
+		t.Errorf("expected Content-Security-Policy header on recovered 500 response")
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid JSON body %q: %v", rec.Body.String(), err)
+	}
+	if payload["error"] != "internal server error" {
+		t.Errorf("error = %q, want %q", payload["error"], "internal server error")
+	}
+
+	// Post-header panic (e.g. streaming/SSE) must not overwrite status or append JSON error.
+	streamHandler := withSecurityHeaders(recoverMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: ok\n\n")
+		panic("stream boom")
+	})))
+	rec2 := httptest.NewRecorder()
+	streamHandler.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/proxy/logs/tail", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("post-header panic status = %d, want 200", rec2.Code)
+	}
+	if rec2.Body.String() != "data: ok\n\n" {
+		t.Errorf("post-header panic body = %q, want %q", rec2.Body.String(), "data: ok\n\n")
 	}
 }

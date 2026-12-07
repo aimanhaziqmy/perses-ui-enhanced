@@ -62,12 +62,6 @@ export function useWorkspaceScope({
   );
   const prevScopeKeyRef = useRef<string>(getNamespaceScopeKey());
 
-  // Synchronize enforcedNamespaces immediately during render (without notifying external-store
-  // subscribers mid-render) so child queries and persesFetchFn observe the new scope on Frame 1.
-  if (prevScopeKeyRef.current !== workspaceScopeKey) {
-    setEnforcedNamespaces(activeScopedNamespaces, { notify: false });
-  }
-
   const selectWorkspaceNs = useCallback(
     (nextNs: string) => {
       if (nextNs === selectedWorkspaceNs) return;
