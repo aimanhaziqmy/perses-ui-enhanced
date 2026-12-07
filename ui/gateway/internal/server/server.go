@@ -806,7 +806,7 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-var pluginPublicPathPattern = regexp.MustCompile(`/plugins/[^/"'\\\s` + "`" + `]+/?`)
+var pluginPublicPathPattern = regexp.MustCompile(`/plugins/(?:[^/"'\\\s` + "`" + `]+/)*[^/"'\\\s` + "`" + `]+/?`)
 
 func isPluginManifestRequest(r *http.Request) bool {
 	if r == nil || r.Method != http.MethodGet {

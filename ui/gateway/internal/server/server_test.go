@@ -798,6 +798,15 @@ func TestPluginManifestRewrite(t *testing.T) {
 		}
 	}`
 
+	nestedSubpathManifest := `{
+		"id": "Tempo",
+		"name": "Tempo",
+		"metaData": {
+			"name": "Tempo",
+			"getPublicPath": "function() { return window.PERSES_PLUGIN_ASSETS_PATH + \"/plugins/perses-dev/Tempo~0.5.0/\" }"
+		}
+	}`
+
 	srv := setupPluginTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/plugins/Prometheus/mf-manifest.json":
@@ -821,6 +830,20 @@ func TestPluginManifestRewrite(t *testing.T) {
 		case "/plugins/AlertManager/mf-manifest.json":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, alreadyStaticManifest)
+
+		case "/plugins/AlertManagerGzip/mf-manifest.json":
+			var buf bytes.Buffer
+			gz := gzip.NewWriter(&buf)
+			_, _ = io.WriteString(gz, alreadyStaticManifest)
+			_ = gz.Close()
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+			_, _ = w.Write(buf.Bytes())
+
+		case "/plugins/Tempo/mf-manifest.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, nestedSubpathManifest)
 
 		default:
 			http.NotFound(w, r)
@@ -894,6 +917,48 @@ func TestPluginManifestRewrite(t *testing.T) {
 	}
 	if rec.Body.String() != alreadyStaticManifest {
 		t.Errorf("already-static manifest was modified: got %q, want %q", rec.Body.String(), alreadyStaticManifest)
+	}
+
+	// 4. Gzipped manifest that already has metaData.publicPath preserves gzip encoding and body.
+	req = httptest.NewRequest(http.MethodGet, "/plugins/AlertManagerGzip/mf-manifest.json", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /plugins/AlertManagerGzip/mf-manifest.json status = %d, want 200", rec.Code)
+	}
+	if ce := rec.Header().Get("Content-Encoding"); ce != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", ce)
+	}
+	gzr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("gzip.NewReader: %v", err)
+	}
+	decompressedStatic, err := io.ReadAll(gzr)
+	_ = gzr.Close()
+	if err != nil {
+		t.Fatalf("read gzipped passthrough manifest: %v", err)
+	}
+	if string(decompressedStatic) != alreadyStaticManifest {
+		t.Errorf("gzipped already-static manifest modified: got %q, want %q", string(decompressedStatic), alreadyStaticManifest)
+	}
+
+	// 5. Nested subpath under /plugins/ in getPublicPath is preserved without truncation.
+	req = httptest.NewRequest(http.MethodGet, "/plugins/Tempo/mf-manifest.json", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /plugins/Tempo/mf-manifest.json status = %d, want 200", rec.Code)
+	}
+	var parsedNested map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsedNested); err != nil {
+		t.Fatalf("invalid nested JSON: %v", err)
+	}
+	metaNested := parsedNested["metaData"].(map[string]any)
+	if metaNested["publicPath"] != "/plugins/perses-dev/Tempo~0.5.0/" {
+		t.Fatalf("nested publicPath = %v, want %q", metaNested["publicPath"], "/plugins/perses-dev/Tempo~0.5.0/")
+	}
+	if _, exists := metaNested["getPublicPath"]; exists {
+		t.Fatalf("expected getPublicPath to be removed on nested manifest")
 	}
 }
 
