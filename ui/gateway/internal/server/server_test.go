@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -732,5 +733,242 @@ func TestRecoverMiddlewareReturns500JSON(t *testing.T) {
 	}
 	if rec2.Body.String() != "data: ok\n\n" {
 		t.Errorf("post-header panic body = %q, want %q", rec2.Body.String(), "data: ok\n\n")
+	}
+}
+
+func setupPluginTestServer(t *testing.T, pluginHandler http.HandlerFunc) *Server {
+	t.Helper()
+	upstream := httptest.NewServer(pluginHandler)
+	t.Cleanup(upstream.Close)
+
+	upURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream URL: %v", err)
+	}
+
+	persesClient := perses.NewClient(perses.Options{UpstreamURL: upURL})
+	proxyHandler := proxy.NewHandler(proxy.Options{UpstreamURL: upURL, PersesClient: persesClient})
+	var auditBuf bytes.Buffer
+	trusted := audit.NewTrustedProxyChecker(nil)
+	cfg := &config.Config{
+		ListenAddr:     ":8080",
+		StaticDir:      t.TempDir(),
+		PersesUpstream: upURL,
+	}
+	return New(Dependencies{
+		Config:       cfg,
+		PersesClient: persesClient,
+		ProxyHandler: proxyHandler,
+		AuditLogger:  audit.NewLogger(&auditBuf, trusted),
+		TrustedProxy: trusted,
+	})
+}
+
+func TestPluginManifestRewrite(t *testing.T) {
+	realManifest := `{
+		"id": "Prometheus",
+		"name": "Prometheus",
+		"metaData": {
+			"name": "Prometheus",
+			"type": "app",
+			"buildInfo": {"buildVersion": "0.51.0", "buildName": "Prometheus"},
+			"remoteEntry": {"name": "mf-entry.js", "path": "", "type": "global"},
+			"getPublicPath": "function() { return window.PERSES_PLUGIN_ASSETS_PATH + \"/plugins/Prometheus~0.51.0/\" }"
+		},
+		"shared": [],
+		"exposes": [{"id": "Prometheus:./Prometheus", "name": "./Prometheus", "path": "./Prometheus"}],
+		"remotes": []
+	}`
+
+	fallbackManifest := `{
+		"id": "LogExplorer",
+		"name": "LogExplorer",
+		"metaData": {
+			"name": "LogExplorer",
+			"getPublicPath": "function() { return document.currentScript.src.replace(/\\/[^\\/]+$/, '/') }"
+		}
+	}`
+
+	alreadyStaticManifest := `{
+		"id": "AlertManager",
+		"name": "AlertManager",
+		"metaData": {
+			"name": "AlertManager",
+			"publicPath": "/plugins/AlertManager/"
+		}
+	}`
+
+	srv := setupPluginTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/plugins/Prometheus/mf-manifest.json":
+			if got := r.Header.Get("Accept-Encoding"); got != "identity" {
+				t.Errorf("upstream Accept-Encoding = %q, want %q", got, "identity")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, realManifest)
+
+		case "/plugins/LogExplorer/mf-manifest.json":
+			// Simulate an upstream that ignores Accept-Encoding and gzips anyway.
+			var buf bytes.Buffer
+			gz := gzip.NewWriter(&buf)
+			_, _ = io.WriteString(gz, fallbackManifest)
+			_ = gz.Close()
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+			_, _ = w.Write(buf.Bytes())
+
+		case "/plugins/AlertManager/mf-manifest.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, alreadyStaticManifest)
+
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	// 1. Real Perses mf-manifest.json: getPublicPath -> publicPath, getPublicPath deleted, Content-Length updated, CSP stays strict.
+	req := httptest.NewRequest(http.MethodGet, "/plugins/Prometheus/mf-manifest.json", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /plugins/Prometheus/mf-manifest.json status = %d, want 200", rec.Code)
+	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "'unsafe-eval'") {
+		t.Fatalf("unexpected CSP header: %q", csp)
+	}
+	if gotCL := rec.Header().Get("Content-Length"); gotCL != strconv.Itoa(rec.Body.Len()) {
+		t.Errorf("Content-Length = %q, want %d", gotCL, rec.Body.Len())
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid rewritten JSON: %v\nbody=%s", err, rec.Body.String())
+	}
+	meta, ok := parsed["metaData"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing metaData object: %v", parsed)
+	}
+	if _, exists := meta["getPublicPath"]; exists {
+		t.Fatalf("expected getPublicPath to be removed, got %v", meta["getPublicPath"])
+	}
+	if meta["publicPath"] != "/plugins/Prometheus~0.51.0/" {
+		t.Fatalf("publicPath = %v, want %q", meta["publicPath"], "/plugins/Prometheus~0.51.0/")
+	}
+
+	// 2. Gzipped manifest where getPublicPath has no /plugins/.../ literal -> falls back to request dir.
+	req = httptest.NewRequest(http.MethodGet, "/plugins/LogExplorer/mf-manifest.json", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /plugins/LogExplorer/mf-manifest.json status = %d, want 200", rec.Code)
+	}
+	if ce := rec.Header().Get("Content-Encoding"); ce != "" {
+		t.Errorf("Content-Encoding = %q, want empty after rewrite", ce)
+	}
+	if gotCL := rec.Header().Get("Content-Length"); gotCL != strconv.Itoa(rec.Body.Len()) {
+		t.Errorf("Content-Length = %q, want %d", gotCL, rec.Body.Len())
+	}
+	var parsed2 map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsed2); err != nil {
+		t.Fatalf("invalid rewritten gzip JSON: %v", err)
+	}
+	meta2 := parsed2["metaData"].(map[string]any)
+	if _, exists := meta2["getPublicPath"]; exists {
+		t.Fatalf("expected getPublicPath to be removed, got %v", meta2["getPublicPath"])
+	}
+	if meta2["publicPath"] != "/plugins/LogExplorer/" {
+		t.Fatalf("publicPath = %v, want %q", meta2["publicPath"], "/plugins/LogExplorer/")
+	}
+
+	// 3. Manifest that already has metaData.publicPath passes through untouched.
+	req = httptest.NewRequest(http.MethodGet, "/plugins/AlertManager/mf-manifest.json", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /plugins/AlertManager/mf-manifest.json status = %d, want 200", rec.Code)
+	}
+	if rec.Body.String() != alreadyStaticManifest {
+		t.Errorf("already-static manifest was modified: got %q, want %q", rec.Body.String(), alreadyStaticManifest)
+	}
+}
+
+func TestPluginManifestPassthroughAndEdgeCases(t *testing.T) {
+	jsPayload := `console.log("mf-entry");`
+	cssPayload := `.prometheus { color: red; }`
+	malformedJSON := `{"metaData": {`
+	nonJSON := `<html><body>Not JSON</body></html>`
+
+	srv := setupPluginTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/plugins/Prometheus/static/js/mf-entry.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = io.WriteString(w, jsPayload)
+		case "/plugins/Prometheus/static/css/main.css":
+			w.Header().Set("Content-Type", "text/css")
+			_, _ = io.WriteString(w, cssPayload)
+		case "/plugins/Broken/mf-manifest.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, malformedJSON)
+		case "/plugins/HtmlError/mf-manifest.json":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, nonJSON)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	// 1. Non-manifest JS & CSS assets pass through untouched.
+	for _, tc := range []struct {
+		path string
+		ct   string
+		body string
+	}{
+		{"/plugins/Prometheus/static/js/mf-entry.js", "application/javascript", jsPayload},
+		{"/plugins/Prometheus/static/css/main.css", "text/css", cssPayload},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", tc.path, rec.Code)
+		}
+		if rec.Header().Get("Content-Type") != tc.ct {
+			t.Errorf("GET %s Content-Type = %q, want %q", tc.path, rec.Header().Get("Content-Type"), tc.ct)
+		}
+		if rec.Body.String() != tc.body {
+			t.Errorf("GET %s body = %q, want %q", tc.path, rec.Body.String(), tc.body)
+		}
+	}
+
+	// 2. Malformed JSON and non-JSON manifest responses pass through safely without 500/502.
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/plugins/Broken/mf-manifest.json", malformedJSON},
+		{"/plugins/HtmlError/mf-manifest.json", nonJSON},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", tc.path, rec.Code)
+		}
+		if rec.Body.String() != tc.body {
+			t.Errorf("GET %s body = %q, want %q", tc.path, rec.Body.String(), tc.body)
+		}
+	}
+
+	// 3. 404 on missing manifest passes through untouched.
+	req := httptest.NewRequest(http.MethodGet, "/plugins/Missing/mf-manifest.json", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /plugins/Missing/mf-manifest.json status = %d, want 404", rec.Code)
 	}
 }

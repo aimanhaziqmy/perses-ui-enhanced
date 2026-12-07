@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,7 +70,12 @@ func New(deps Dependencies) *Server {
 			}
 		}
 		req.Header.Del("X-Perses-Share-Token")
+		if isPluginManifestRequest(req) {
+			// Request uncompressed JSON so manifest rewriting avoids unnecessary gzip round-trips.
+			req.Header.Set("Accept-Encoding", "identity")
+		}
 	}
+	rp.ModifyResponse = rewritePluginManifestResponse
 
 	s := &Server{
 		cfg:           deps.Config,
@@ -796,4 +804,111 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+var pluginPublicPathPattern = regexp.MustCompile(`/plugins/[^/"'\\\s` + "`" + `]+/?`)
+
+func isPluginManifestRequest(r *http.Request) bool {
+	if r == nil || r.Method != http.MethodGet {
+		return false
+	}
+	p := rawRequestPath(r)
+	return strings.HasPrefix(p, "/plugins/") && strings.HasSuffix(p, "/mf-manifest.json")
+}
+
+func rewritePluginManifestResponse(resp *http.Response) error {
+	if resp == nil || resp.StatusCode != http.StatusOK || !isPluginManifestRequest(resp.Request) {
+		return nil
+	}
+
+	const maxManifestBytes = 10 << 20
+	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, maxManifestBytes+1))
+	_ = resp.Body.Close()
+	if err != nil {
+		return err
+	}
+	if len(rawBody) > maxManifestBytes {
+		resp.Body = io.NopCloser(bytes.NewReader(rawBody))
+		return nil
+	}
+
+	plainBody := rawBody
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") {
+		gz, gzErr := gzip.NewReader(bytes.NewReader(rawBody))
+		if gzErr != nil {
+			resp.Body = io.NopCloser(bytes.NewReader(rawBody))
+			return nil
+		}
+		decompressed, decErr := io.ReadAll(io.LimitReader(gz, maxManifestBytes+1))
+		_ = gz.Close()
+		if decErr != nil || len(decompressed) > maxManifestBytes {
+			resp.Body = io.NopCloser(bytes.NewReader(rawBody))
+			return nil
+		}
+		plainBody = decompressed
+	}
+
+	rewritten, changed := rewriteManifestPublicPath(plainBody, resp.Request.URL.Path)
+	if !changed {
+		resp.Body = io.NopCloser(bytes.NewReader(rawBody))
+		return nil
+	}
+
+	resp.Body = io.NopCloser(bytes.NewReader(rewritten))
+	resp.ContentLength = int64(len(rewritten))
+	resp.Header.Set("Content-Length", strconv.Itoa(len(rewritten)))
+	resp.Header.Del("Content-Encoding")
+	return nil
+}
+
+func rewriteManifestPublicPath(body []byte, reqPath string) ([]byte, bool) {
+	var manifest map[string]any
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		return nil, false
+	}
+
+	metaData, ok := manifest["metaData"].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+
+	if _, hasPublicPath := metaData["publicPath"]; hasPublicPath {
+		return nil, false
+	}
+
+	rawGetPublicPath, hasGetPublicPath := metaData["getPublicPath"]
+	if !hasGetPublicPath {
+		return nil, false
+	}
+
+	publicPath := ""
+	if getPublicPathStr, ok := rawGetPublicPath.(string); ok {
+		if match := pluginPublicPathPattern.FindString(getPublicPathStr); match != "" {
+			if !strings.HasSuffix(match, "/") {
+				match += "/"
+			}
+			publicPath = match
+		}
+	}
+	if publicPath == "" {
+		dir := path.Dir(reqPath)
+		if !strings.HasSuffix(dir, "/") {
+			dir += "/"
+		}
+		if strings.HasPrefix(dir, "/plugins/") {
+			publicPath = dir
+		}
+	}
+	if publicPath == "" {
+		return nil, false
+	}
+
+	metaData["publicPath"] = publicPath
+	delete(metaData, "getPublicPath")
+
+	out, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
 }
