@@ -20,6 +20,17 @@ export function validateShareNamespaceScope(scope: string): string | null {
   return null;
 }
 
+export function resolveInitialShareNamespaceScope(
+  activeShareNamespaces: string[] | undefined,
+  availableNamespaces: string[],
+): string {
+  const existing = activeShareNamespaces?.[0]?.trim() || '';
+  if (existing && existing !== '*') {
+    return existing;
+  }
+  return availableNamespaces[0] || '';
+}
+
 export function useDashboardSharing({
   isEmbed,
   isSiteAdmin,
@@ -62,9 +73,9 @@ export function useDashboardSharing({
 
   useEffect(() => {
     if (activePublicShare) {
-      setShareNamespaceScope(activePublicShare.allowedNamespaces[0] || '');
+      setShareNamespaceScope(resolveInitialShareNamespaceScope(activePublicShare.allowedNamespaces, availableNamespaces));
     }
-  }, [activePublicShare]);
+  }, [activePublicShare, availableNamespaces]);
 
   const openShareModal = (projectName: string, dash: DashboardResource) => {
     setShareTarget({ project: projectName, dashboard: dash });
