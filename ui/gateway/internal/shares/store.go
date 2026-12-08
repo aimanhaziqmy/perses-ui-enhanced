@@ -385,7 +385,8 @@ func IsAllowedShareAPIPath(method, rawPath string, share *ShareRecord) bool {
 		strings.Contains(strings.ToLower(rawPath), "%2e") ||
 		strings.Contains(rawPath, "\\") ||
 		strings.Contains(rawPath, "//") ||
-		strings.Contains(rawPath, ";") {
+		strings.Contains(rawPath, ";") ||
+		strings.ContainsRune(rawPath, 0) {
 		return false
 	}
 

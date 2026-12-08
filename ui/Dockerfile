@@ -28,8 +28,7 @@ COPY --from=ui-builder /app/dist /usr/share/nginx/html
 
 USER 101:101
 ENV LISTEN_ADDR=:8080 \
-    STATIC_DIR=/usr/share/nginx/html \
-    PERSES_UPSTREAM=http://perses.observability.svc.cluster.local:8080
+    STATIC_DIR=/usr/share/nginx/html
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 CMD ["/app/perses-bff", "-healthcheck"]
 CMD ["/app/perses-bff"]

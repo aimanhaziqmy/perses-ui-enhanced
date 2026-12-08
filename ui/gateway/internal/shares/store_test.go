@@ -312,6 +312,7 @@ func TestIsAllowedShareAPIPath(t *testing.T) {
 		"/api/v1/globalsecrets",
 		"/api/v1/projects/obs/secrets",
 		"/api/v1/projects/obs/dashboards/overview/../../secrets",
+		"/api/v1/projects/obs/dashboards/overview\x00",
 	}
 	for _, p := range denied {
 		if IsAllowedShareAPIPath(http.MethodGet, p, share) {

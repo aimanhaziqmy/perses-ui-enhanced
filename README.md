@@ -43,6 +43,38 @@ flowchart LR
   - Heavy `@perses-dev/*` modules (`@perses-dev/dashboards`, `@perses-dev/explore`, `@perses-dev/plugin-system`) are lazy-loaded only on `/dashboards/*` and `/explore/metrics/*`, keeping `/login` and custom explorers (`/explore/logs`, `/explore/traces`, `/alerts`, `/hosts`, `/settings`) fast and lightweight.
   - Embedded `<ViewDashboard>` and `<ViewExplore>` use `@perses-dev/*` Module Federation singletons with a tested ESM/`__esModule` interop contract (`ui/src/app/perses/federation-chunk.ts`).
 
+### Datasource Proxy & Tenant-Scoping Flow
+
+```mermaid
+flowchart LR
+    B["Browser<br/>(React UI, @perses-dev SDK)"]
+
+    subgraph GW["Go BFF (ui/gateway)"]
+        PROXY["proxy.Handler<br/>/proxy/* tenant scoping<br/>(RewriteScopedRequest, proxy.go:286)"]
+    end
+
+    subgraph PERS["Perses server (:8080)"]
+        REG["Datasource registry<br/>(GlobalDatasource / Datasource,<br/>seeded via 02-globaldatasources.json)"]
+        PXY["Perses proxy<br/>(HTTPProxy plugin: url + secret)"]
+    end
+
+    VM[("VictoriaMetrics :8428<br/>(Prometheus API)")]
+    VMAUTH["vmauth :8427<br/>(shared-credential auth proxy,<br/>vmauth.enabled=true)"]
+    VL[("VictoriaLogs :9428")]
+    VT[("VictoriaTraces :10428<br/>/select/jaeger API")]
+    JA["Jaeger :16686<br/>(optional, jaeger.enabled)"]
+
+    B -- "GET / POST /proxy/globaldatasources/&lt;name&gt;/...<br/>(or /proxy/projects/&lt;project&gt;/datasources/&lt;name&gt;/...)" --> PROXY
+    PROXY -- "rewritten, tenant-scoped path<br/>+ caller auth (or SA auth for ?share=)" --> REG
+    REG --> PXY
+    PXY -- "metrics (PrometheusDatasource)" --> VM
+    PXY -- "logs (VictoriaLogsDatasource,<br/>vmauth-perses-secret)" --> VMAUTH
+    VMAUTH --> VL
+    PXY -. "logs (if vmauth.enabled=false)" .-> VL
+    PXY -- "traces (JaegerDatasource)" --> VT
+    PXY -. "traces (if jaeger.enabled)" .-> JA
+```
+
 ---
 
 ## Features
