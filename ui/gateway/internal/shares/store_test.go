@@ -320,3 +320,68 @@ func TestIsAllowedShareAPIPath(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreRotateAndAllowedDatasources(t *testing.T) {
+	tmpFile := filepath.Join(t.TempDir(), "shares.json")
+	store := NewStore(NewFileBackend(tmpFile), true)
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return now }
+
+	exp := now.Add(24 * time.Hour)
+	view, oldTok, err := store.Create(context.Background(), CreateInput{
+		Project:            "obs",
+		Dashboard:          "overview",
+		Panel:              "cpu",
+		Label:              "Scoped DS Share",
+		AllowedNamespaces:  []string{"team-a"},
+		AllowedDatasources: []string{" VictoriaMetrics ", "VictoriaLogs", "VictoriaMetrics", ""},
+		CreatedBy:          "alice",
+		ExpiresAt:          &exp,
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if len(view.AllowedDatasources) != 2 || view.AllowedDatasources[0] != "VictoriaMetrics" || view.AllowedDatasources[1] != "VictoriaLogs" {
+		t.Fatalf("AllowedDatasources = %v, want [VictoriaMetrics VictoriaLogs]", view.AllowedDatasources)
+	}
+
+	// Rotate token
+	now = now.Add(5 * time.Minute)
+	rotView, newTok, err := store.Rotate(context.Background(), view.ID)
+	if err != nil {
+		t.Fatalf("Rotate failed: %v", err)
+	}
+	if newTok == "" || newTok == oldTok {
+		t.Fatalf("expected new distinct token on Rotate")
+	}
+	// All metadata preserved
+	if rotView.ID != view.ID ||
+		!rotView.CreatedAt.Equal(view.CreatedAt) ||
+		rotView.Project != view.Project ||
+		rotView.Dashboard != view.Dashboard ||
+		rotView.Panel != view.Panel ||
+		rotView.Label != view.Label ||
+		rotView.CreatedBy != view.CreatedBy ||
+		len(rotView.AllowedNamespaces) != 1 || rotView.AllowedNamespaces[0] != "team-a" ||
+		len(rotView.AllowedDatasources) != 2 || rotView.AllowedDatasources[0] != "VictoriaMetrics" ||
+		rotView.ExpiresAt == nil || !rotView.ExpiresAt.Equal(exp) {
+		t.Fatalf("Rotate did not preserve metadata: got %+v, want %+v", rotView, view)
+	}
+
+	// Old token must fail immediately, new token must resolve
+	if _, err := store.Resolve(context.Background(), oldTok); !errors.Is(err, ErrShareNotFound) {
+		t.Errorf("Resolve old token after Rotate = %v, want ErrShareNotFound", err)
+	}
+	resolved, err := store.Resolve(context.Background(), newTok)
+	if err != nil {
+		t.Fatalf("Resolve new token failed: %v", err)
+	}
+	if len(resolved.AllowedDatasources) != 2 {
+		t.Errorf("resolved AllowedDatasources = %v", resolved.AllowedDatasources)
+	}
+
+	// Rotating non-existent ID returns ErrShareNotFound
+	if _, _, err := store.Rotate(context.Background(), "nonexistent"); !errors.Is(err, ErrShareNotFound) {
+		t.Errorf("Rotate unknown id = %v, want ErrShareNotFound", err)
+	}
+}

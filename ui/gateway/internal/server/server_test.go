@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -1236,4 +1237,348 @@ func TestProxyAllowedViewsEnforcement(t *testing.T) {
 			t.Fatalf("share outside namespace = %d, want 403", rec.Code)
 		}
 	})
+}
+
+func TestShareRotateAllowedDatasourcesAndLifecycleAudit(t *testing.T) {
+	srv, _, auditBuf, _ := setupTestServer(t, true, true)
+	adminAuth := "Bearer " + makeJWT(map[string]any{"usr": "admin"})
+
+	// 1. Create scoped share with allowedDatasources
+	createReq := httptest.NewRequest(http.MethodPost, "/api/shares", strings.NewReader(`{
+		"project":"obs",
+		"dashboard":"overview",
+		"allowedNamespaces":["payments-prod"],
+		"allowedDatasources":["vm","proj-vl"]
+	}`))
+	createReq.Header.Set("Authorization", adminAuth)
+	createRec := httptest.NewRecorder()
+	srv.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create share = %d (%s)", createRec.Code, createRec.Body.String())
+	}
+	var createResp struct {
+		Share shares.ShareView `json:"share"`
+		Token string           `json:"token"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+	if len(createResp.Share.AllowedDatasources) != 2 {
+		t.Fatalf("expected 2 allowedDatasources, got %v", createResp.Share.AllowedDatasources)
+	}
+
+	// 2. Enforce allowedDatasources on /proxy/*
+	okGlobal := httptest.NewRequest(http.MethodGet, "/proxy/globaldatasources/vm/api/v1/query?query=up", nil)
+	okGlobal.Header.Set("X-Perses-Share-Token", createResp.Token)
+	okGlobalRec := httptest.NewRecorder()
+	srv.ServeHTTP(okGlobalRec, okGlobal)
+	if okGlobalRec.Code != http.StatusOK {
+		t.Fatalf("allowed global datasource = %d (%s)", okGlobalRec.Code, okGlobalRec.Body.String())
+	}
+
+	okProj := httptest.NewRequest(http.MethodGet, "/proxy/projects/obs/datasources/proj-vl/select/logsql/query?query=*", nil)
+	okProj.Header.Set("X-Perses-Share-Token", createResp.Token)
+	okProjRec := httptest.NewRecorder()
+	srv.ServeHTTP(okProjRec, okProj)
+	if okProjRec.Code != http.StatusOK {
+		t.Fatalf("allowed project datasource = %d (%s)", okProjRec.Code, okProjRec.Body.String())
+	}
+
+	deniedDS := httptest.NewRequest(http.MethodGet, "/proxy/globaldatasources/other-ds/api/v1/query?query=up", nil)
+	deniedDS.Header.Set("X-Perses-Share-Token", createResp.Token)
+	deniedDSRec := httptest.NewRecorder()
+	srv.ServeHTTP(deniedDSRec, deniedDS)
+	if deniedDSRec.Code != http.StatusForbidden {
+		t.Fatalf("disallowed datasource = %d, want 403", deniedDSRec.Code)
+	}
+
+	deniedOtherProj := httptest.NewRequest(http.MethodGet, "/proxy/projects/other-proj/datasources/proj-vl/select/logsql/query?query=*", nil)
+	deniedOtherProj.Header.Set("X-Perses-Share-Token", createResp.Token)
+	deniedOtherProjRec := httptest.NewRecorder()
+	srv.ServeHTTP(deniedOtherProjRec, deniedOtherProj)
+	if deniedOtherProjRec.Code != http.StatusForbidden {
+		t.Fatalf("other project datasource = %d, want 403", deniedOtherProjRec.Code)
+	}
+
+	// 3. Rotate share token
+	rotReq := httptest.NewRequest(http.MethodPost, "/api/shares/"+createResp.Share.ID+"/rotate", nil)
+	rotReq.Header.Set("Authorization", adminAuth)
+	rotRec := httptest.NewRecorder()
+	srv.ServeHTTP(rotRec, rotReq)
+	if rotRec.Code != http.StatusOK {
+		t.Fatalf("rotate = %d (%s)", rotRec.Code, rotRec.Body.String())
+	}
+	var rotResp struct {
+		Share shares.ShareView `json:"share"`
+		Token string           `json:"token"`
+	}
+	_ = json.Unmarshal(rotRec.Body.Bytes(), &rotResp)
+	if rotResp.Token == "" || rotResp.Token == createResp.Token {
+		t.Fatalf("expected new rotated token")
+	}
+	if rotResp.Share.ID != createResp.Share.ID || rotResp.Share.Project != "obs" {
+		t.Fatalf("rotate altered metadata: %+v", rotResp.Share)
+	}
+
+	// Old token denied on resolve (triggers share_resolve_denied)
+	oldResolve := httptest.NewRequest(http.MethodGet, "/api/public/shares/resolve", nil)
+	oldResolve.Header.Set("X-Perses-Share-Token", createResp.Token)
+	oldResolveRec := httptest.NewRecorder()
+	srv.ServeHTTP(oldResolveRec, oldResolve)
+	if oldResolveRec.Code != http.StatusUnauthorized {
+		t.Fatalf("old token resolve = %d, want 401", oldResolveRec.Code)
+	}
+
+	// New token resolves (triggers share_resolve)
+	newResolve := httptest.NewRequest(http.MethodGet, "/api/public/shares/resolve", nil)
+	newResolve.Header.Set("X-Perses-Share-Token", rotResp.Token)
+	newResolveRec := httptest.NewRecorder()
+	srv.ServeHTTP(newResolveRec, newResolve)
+	if newResolveRec.Code != http.StatusOK {
+		t.Fatalf("new token resolve = %d, want 200", newResolveRec.Code)
+	}
+
+	// Revoke share (triggers share_revoke)
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/shares/"+createResp.Share.ID, nil)
+	delReq.Header.Set("Authorization", adminAuth)
+	delRec := httptest.NewRecorder()
+	srv.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("delete share = %d, want 204", delRec.Code)
+	}
+
+	// Verify all 5 lifecycle audit event types were emitted
+	auditText := auditBuf.String()
+	for _, ev := range []string{"share_create", "share_rotate", "share_resolve_denied", "share_resolve", "share_revoke"} {
+		if !strings.Contains(auditText, `"audit_type":"`+ev+`"`) {
+			t.Errorf("missing audit event %q in %s", ev, auditText)
+		}
+	}
+
+	// 4. Legacy share with empty allowedDatasources allows any datasource in share.Project + globaldatasources
+	legacyReq := httptest.NewRequest(http.MethodPost, "/api/shares", strings.NewReader(`{
+		"project":"obs",
+		"dashboard":"overview",
+		"allowedNamespaces":["payments-prod"]
+	}`))
+	legacyReq.Header.Set("Authorization", adminAuth)
+	legacyRec := httptest.NewRecorder()
+	srv.ServeHTTP(legacyRec, legacyReq)
+	if legacyRec.Code != http.StatusCreated {
+		t.Fatalf("create legacy share = %d", legacyRec.Code)
+	}
+	var legacyResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(legacyRec.Body.Bytes(), &legacyResp)
+
+	anyGlobal := httptest.NewRequest(http.MethodGet, "/proxy/globaldatasources/anything/api/v1/query?query=up", nil)
+	anyGlobal.Header.Set("X-Perses-Share-Token", legacyResp.Token)
+	anyGlobalRec := httptest.NewRecorder()
+	srv.ServeHTTP(anyGlobalRec, anyGlobal)
+	if anyGlobalRec.Code != http.StatusOK {
+		t.Fatalf("legacy share global ds = %d, want 200", anyGlobalRec.Code)
+	}
+}
+
+func TestCSRFOriginRefererValidation(t *testing.T) {
+	mock := newMockPersesUpstream(t)
+	upURL, _ := url.Parse(mock.server.URL)
+	trusted := audit.NewTrustedProxyChecker([]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")})
+	cfg := &config.Config{
+		StaticDir:      t.TempDir(),
+		PersesUpstream: upURL,
+		AllowedOrigins: []string{"https://allowed.example.com"},
+	}
+	srv := New(Dependencies{
+		Config:       cfg,
+		PersesClient: perses.NewClient(perses.Options{UpstreamURL: upURL}),
+		ProxyHandler: proxy.NewHandler(proxy.Options{UpstreamURL: upURL}),
+		ShareStore:   shares.NewStore(shares.NewMemoryBackend(nil), false),
+		AuditLogger:  audit.NewLogger(io.Discard, trusted),
+		TrustedProxy: trusted,
+	})
+
+	// Cross-origin Origin rejected with 403
+	req1 := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	req1.Host = "perses.local"
+	req1.Header.Set("Origin", "https://evil.example.com")
+	rec1 := httptest.NewRecorder()
+	srv.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusForbidden {
+		t.Errorf("cross-origin Origin = %d, want 403", rec1.Code)
+	}
+
+	// Origin: null rejected with 403
+	reqNull := httptest.NewRequest(http.MethodPost, "/proxy/globaldatasources/vm/api/v1/query", nil)
+	reqNull.Host = "perses.local"
+	reqNull.Header.Set("Origin", "null")
+	recNull := httptest.NewRecorder()
+	srv.ServeHTTP(recNull, reqNull)
+	if recNull.Code != http.StatusForbidden {
+		t.Errorf("Origin: null = %d, want 403", recNull.Code)
+	}
+
+	// Cross-origin Referer rejected with 403
+	reqRef := httptest.NewRequest(http.MethodDelete, "/api/shares/123", nil)
+	reqRef.Host = "perses.local"
+	reqRef.Header.Set("Referer", "http://evil.example.com/attack.html")
+	recRef := httptest.NewRecorder()
+	srv.ServeHTTP(recRef, reqRef)
+	if recRef.Code != http.StatusForbidden {
+		t.Errorf("cross-origin Referer = %d, want 403", recRef.Code)
+	}
+
+	// Same-origin Origin allowed (reaches handler, not 403)
+	reqSame := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	reqSame.Host = "perses.local"
+	reqSame.Header.Set("Origin", "http://perses.local")
+	recSame := httptest.NewRecorder()
+	srv.ServeHTTP(recSame, reqSame)
+	if recSame.Code == http.StatusForbidden {
+		t.Errorf("same-origin Origin should not return 403")
+	}
+
+	// Trusted X-Forwarded-Host + X-Forwarded-Proto allowed
+	reqXFH := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	reqXFH.RemoteAddr = "127.0.0.1:4321"
+	reqXFH.Host = "127.0.0.1:8080"
+	reqXFH.Header.Set("X-Forwarded-Host", "ui.example.com")
+	reqXFH.Header.Set("X-Forwarded-Proto", "https")
+	reqXFH.Header.Set("Origin", "https://ui.example.com")
+	recXFH := httptest.NewRecorder()
+	srv.ServeHTTP(recXFH, reqXFH)
+	if recXFH.Code == http.StatusForbidden {
+		t.Errorf("trusted X-Forwarded-Host Origin should not return 403")
+	}
+
+	// ALLOWED_ORIGINS entry allowed
+	reqAllowed := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	reqAllowed.Host = "perses.local"
+	reqAllowed.Header.Set("Origin", "https://allowed.example.com")
+	recAllowed := httptest.NewRecorder()
+	srv.ServeHTTP(recAllowed, reqAllowed)
+	if recAllowed.Code == http.StatusForbidden {
+		t.Errorf("ALLOWED_ORIGINS entry should not return 403")
+	}
+
+	// No Origin or Referer (CLI/curl) unaffected
+	reqCLI := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	reqCLI.Host = "perses.local"
+	recCLI := httptest.NewRecorder()
+	srv.ServeHTTP(recCLI, reqCLI)
+	if recCLI.Code == http.StatusForbidden {
+		t.Errorf("CLI request without Origin/Referer should not return 403")
+	}
+}
+
+func TestRateLimitingResolveAndAuth(t *testing.T) {
+	mock := newMockPersesUpstream(t)
+	upURL, _ := url.Parse(mock.server.URL)
+	cfg := &config.Config{
+		StaticDir:           t.TempDir(),
+		PersesUpstream:      upURL,
+		RateLimitResolveRPS: 1, // burst = 2
+		RateLimitAuthRPS:    1, // burst = 2
+	}
+	srv := New(Dependencies{
+		Config:       cfg,
+		PersesClient: perses.NewClient(perses.Options{UpstreamURL: upURL}),
+		ProxyHandler: proxy.NewHandler(proxy.Options{UpstreamURL: upURL}),
+		ShareStore:   shares.NewStore(shares.NewMemoryBackend(nil), false),
+		AuditLogger:  audit.NewLogger(io.Discard, nil),
+	})
+
+	// 2 requests allowed, 3rd returns 429 with Retry-After on /api/public/shares/resolve
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/public/shares/resolve", nil)
+		req.RemoteAddr = "198.51.100.10:1234"
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("request %d unexpectedly rate limited", i+1)
+		}
+	}
+	req3 := httptest.NewRequest(http.MethodGet, "/api/public/shares/resolve", nil)
+	req3.RemoteAddr = "198.51.100.10:1234"
+	rec3 := httptest.NewRecorder()
+	srv.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusTooManyRequests {
+		t.Fatalf("3rd resolve request = %d, want 429", rec3.Code)
+	}
+	if rec3.Header().Get("Retry-After") == "" {
+		t.Errorf("expected Retry-After header on 429 response")
+	}
+
+	// Different IP is unaffected
+	reqOtherIP := httptest.NewRequest(http.MethodGet, "/api/public/shares/resolve", nil)
+	reqOtherIP.RemoteAddr = "198.51.100.11:1234"
+	recOtherIP := httptest.NewRecorder()
+	srv.ServeHTTP(recOtherIP, reqOtherIP)
+	if recOtherIP.Code == http.StatusTooManyRequests {
+		t.Fatalf("different IP should not be rate limited")
+	}
+
+	// /api/auth/* rate limited independently
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+		req.RemoteAddr = "198.51.100.20:1234"
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("auth request %d unexpectedly rate limited", i+1)
+		}
+	}
+	reqAuth3 := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	reqAuth3.RemoteAddr = "198.51.100.20:1234"
+	recAuth3 := httptest.NewRecorder()
+	srv.ServeHTTP(recAuth3, reqAuth3)
+	if recAuth3.Code != http.StatusTooManyRequests {
+		t.Fatalf("3rd auth request = %d, want 429", recAuth3.Code)
+	}
+}
+
+func TestLogoutDynamicSecureCookie(t *testing.T) {
+	srv, _, _, _ := setupTestServer(t, false, false)
+
+	// HTTP request -> Secure: false
+	httpReq := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	httpRec := httptest.NewRecorder()
+	srv.ServeHTTP(httpRec, httpReq)
+	for _, ck := range httpRec.Result().Cookies() {
+		if ck.Name == "jwtPayload" || ck.Name == "jwtSignature" || ck.Name == "jwtRefreshToken" {
+			if ck.Secure {
+				t.Errorf("expected Secure=false on HTTP logout for %s", ck.Name)
+			}
+		}
+	}
+
+	// X-Forwarded-Proto: https -> Secure: true
+	xfpReq := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	xfpReq.Header.Set("X-Forwarded-Proto", "https")
+	xfpRec := httptest.NewRecorder()
+	srv.ServeHTTP(xfpRec, xfpReq)
+	seen := 0
+	for _, ck := range xfpRec.Result().Cookies() {
+		if ck.Name == "jwtPayload" || ck.Name == "jwtSignature" || ck.Name == "jwtRefreshToken" {
+			seen++
+			if !ck.Secure {
+				t.Errorf("expected Secure=true on X-Forwarded-Proto: https logout for %s", ck.Name)
+			}
+		}
+	}
+	if seen != 3 {
+		t.Errorf("expected 3 cleared cookies, got %d", seen)
+	}
+
+	// Direct TLS request -> Secure: true
+	tlsReq := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	tlsReq.TLS = &tls.ConnectionState{}
+	tlsRec := httptest.NewRecorder()
+	srv.ServeHTTP(tlsRec, tlsReq)
+	for _, ck := range tlsRec.Result().Cookies() {
+		if ck.Name == "jwtPayload" || ck.Name == "jwtSignature" || ck.Name == "jwtRefreshToken" {
+			if !ck.Secure {
+				t.Errorf("expected Secure=true on TLS logout for %s", ck.Name)
+			}
+		}
+	}
 }

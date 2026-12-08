@@ -898,7 +898,8 @@ func containsString(list []string, target string) bool {
 
 // --- VictoriaLogs LogsQL helpers ---
 
-// BuildLogsQLNamespaceFilterExpr builds the 4-field VictoriaLogs namespace filter expression.
+// BuildLogsQLNamespaceFilterExpr builds the 4-field VictoriaLogs namespace filter expression
+// and excludes records where any present namespace field names an unauthorized namespace.
 func BuildLogsQLNamespaceFilterExpr(namespaces []string) string {
 	nsList := normalizeNamespaceList(namespaces)
 	escaped := make([]string, len(nsList))
@@ -907,8 +908,8 @@ func BuildLogsQLNamespaceFilterExpr(namespaces []string) string {
 	}
 	pat := "^(" + strings.Join(escaped, "|") + ")$"
 	return fmt.Sprintf(
-		`(kubernetes.pod_namespace:~"%s" OR kubernetes.namespace_name:~"%s" OR namespace:~"%s" OR objectRef.namespace:~"%s")`,
-		pat, pat, pat, pat,
+		`(kubernetes.pod_namespace:~"%s" OR kubernetes.namespace_name:~"%s" OR namespace:~"%s" OR objectRef.namespace:~"%s") AND (NOT kubernetes.pod_namespace:* OR kubernetes.pod_namespace:~"%s") AND (NOT kubernetes.namespace_name:* OR kubernetes.namespace_name:~"%s") AND (NOT namespace:* OR namespace:~"%s") AND (NOT objectRef.namespace:* OR objectRef.namespace:~"%s")`,
+		pat, pat, pat, pat, pat, pat, pat, pat,
 	)
 }
 
@@ -2024,12 +2025,12 @@ func filterJaegerData(dataRaw json.RawMessage, allowedSet map[string]struct{}) (
 			if err := json.Unmarshal(spRaw, &sp); err != nil {
 				continue
 			}
-			allowed := false
-			if jaegerTagsHaveNamespaceKey(sp.Tags) {
-				allowed = jaegerTagsMatch(sp.Tags, allowedSet)
-			} else if pTags, ok := procTags[sp.ProcessID]; ok {
-				allowed = jaegerTagsMatch(pTags, allowedSet)
-			}
+			spHasNS := jaegerTagsHaveNamespaceKey(sp.Tags)
+			pTags, hasProc := procTags[sp.ProcessID]
+			procHasNS := hasProc && jaegerTagsHaveNamespaceKey(pTags)
+			allowed := (spHasNS || procHasNS) &&
+				(!spHasNS || jaegerTagsMatch(sp.Tags, allowedSet)) &&
+				(!procHasNS || jaegerTagsMatch(pTags, allowedSet))
 			if allowed {
 				keptSpans = append(keptSpans, spRaw)
 				if sp.ProcessID != "" {
@@ -2109,12 +2110,10 @@ func filterOTLPResourceSpansRaw(listRaw json.RawMessage, allowedSet map[string]s
 				if err := json.Unmarshal(spRaw, &sp); err != nil {
 					continue
 				}
-				allowed := false
-				if otlpAttrsHaveNamespaceKey(sp.Attributes) {
-					allowed = otlpAttrsMatch(sp.Attributes, allowedSet)
-				} else if resHasNS {
-					allowed = resMatches
-				}
+				spHasNS := otlpAttrsHaveNamespaceKey(sp.Attributes)
+				allowed := (spHasNS || resHasNS) &&
+					(!spHasNS || otlpAttrsMatch(sp.Attributes, allowedSet)) &&
+					(!resHasNS || resMatches)
 				if allowed {
 					keptSpans = append(keptSpans, spRaw)
 				}
@@ -2162,15 +2161,18 @@ func jaegerTagsHaveNamespaceKey(tags []jaegerTag) bool {
 }
 
 func jaegerTagsMatch(tags []jaegerTag, allowedSet map[string]struct{}) bool {
+	matched := false
 	for _, t := range tags {
 		if _, ok := traceNamespaceAttrKeys[t.Key]; !ok {
 			continue
 		}
-		if valStr, ok := t.Value.(string); ok && nsAllowed(strings.TrimSpace(valStr), allowedSet) {
-			return true
+		valStr, ok := t.Value.(string)
+		if !ok || !nsAllowed(strings.TrimSpace(valStr), allowedSet) {
+			return false
 		}
+		matched = true
 	}
-	return false
+	return matched
 }
 
 func otlpAttrsHaveNamespaceKey(attrs []otlpAttr) bool {
@@ -2183,13 +2185,15 @@ func otlpAttrsHaveNamespaceKey(attrs []otlpAttr) bool {
 }
 
 func otlpAttrsMatch(attrs []otlpAttr, allowedSet map[string]struct{}) bool {
+	matched := false
 	for _, a := range attrs {
 		if _, ok := traceNamespaceAttrKeys[a.Key]; !ok {
 			continue
 		}
-		if a.Value.StringValue != nil && nsAllowed(strings.TrimSpace(*a.Value.StringValue), allowedSet) {
-			return true
+		if a.Value.StringValue == nil || !nsAllowed(strings.TrimSpace(*a.Value.StringValue), allowedSet) {
+			return false
 		}
+		matched = true
 	}
-	return false
+	return matched
 }

@@ -19,11 +19,13 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  TextField,
   Tooltip,
   Typography,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import Check from 'mdi-material-ui/Check';
 import ContentCopy from 'mdi-material-ui/ContentCopy';
 import DeleteOutline from 'mdi-material-ui/DeleteOutline';
 import OpenInNew from 'mdi-material-ui/OpenInNew';
@@ -36,6 +38,7 @@ import {
   type PublicSharesConfig,
   deletePublicShare,
   fetchPublicShares,
+  rotatePublicShare,
 } from '@/lib/api/publicShares';
 import { queryKeys } from '@/lib/api/queryKeys';
 
@@ -56,6 +59,19 @@ export function buildShareDashboardPath(share: Pick<PublicShareEntry, 'project' 
   return `/dashboards?${params.toString()}`;
 }
 
+export function buildRotatedShareEmbedUrl(
+  share: Pick<PublicShareEntry, 'project' | 'dashboard' | 'panel'>,
+  token: string,
+  origin = typeof window !== 'undefined' ? window.location.origin : '',
+): string {
+  const params = new URLSearchParams();
+  if (share.panel) {
+    params.set('panel', share.panel);
+  }
+  params.set('share', token);
+  return `${origin}/embed/projects/${encodeURIComponent(share.project)}/dashboards/${encodeURIComponent(share.dashboard)}?${params.toString()}`;
+}
+
 export function sortPublicShares(shares: PublicShareEntry[]): PublicShareEntry[] {
   return [...shares].sort((a, b) => {
     const ta = Date.parse(a.createdAt);
@@ -65,6 +81,21 @@ export function sortPublicShares(shares: PublicShareEntry[]): PublicShareEntry[]
     if (vb !== va) return vb - va;
     return a.id.localeCompare(b.id);
   });
+}
+
+export function applyRotatedShareToConfig(
+  prev: PublicSharesConfig | undefined,
+  rotatedShare: PublicShareEntry,
+  previousId?: string,
+): PublicSharesConfig {
+  if (!prev) return { shares: [rotatedShare] };
+  const matchId = previousId ?? rotatedShare.id;
+  const exists = prev.shares.some((s) => s.id === matchId || s.id === rotatedShare.id);
+  return {
+    shares: exists
+      ? prev.shares.map((s) => (s.id === matchId || s.id === rotatedShare.id ? rotatedShare : s))
+      : [rotatedShare, ...prev.shares],
+  };
 }
 
 export function formatShareTimestamp(iso?: string): string {
@@ -82,6 +113,8 @@ export function PublicSharesTab({ canEdit = false }: { canEdit?: boolean }) {
   const [pendingRevoke, setPendingRevoke] = useState<PublicShareEntry | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [rotatedShare, setRotatedShare] = useState<{ share: PublicShareEntry; token: string } | null>(null);
+  const [copiedRotated, setCopiedRotated] = useState<'url' | 'token' | null>(null);
 
   const {
     data,
@@ -96,10 +129,31 @@ export function PublicSharesTab({ canEdit = false }: { canEdit?: boolean }) {
     retry: false,
   });
 
+  const rotateMutation = useMutation<{ share: PublicShareEntry; token: string }, Error, PublicShareEntry>({
+    mutationFn: (share) => rotatePublicShare(share.id),
+    onSuccess: (result, share) => {
+      setRotatedShare(result);
+      setCopiedRotated(null);
+      setFeedback(null);
+      queryClient.setQueryData<PublicSharesConfig>(queryKeys.publicShares, (prev) =>
+        applyRotatedShareToConfig(prev, result.share, share.id),
+      );
+    },
+    onError: (err) => {
+      setFeedback({
+        kind: 'error',
+        text: err.message || 'Failed to rotate public share.',
+      });
+    },
+  });
+
   const revokeMutation = useMutation<void, Error, PublicShareEntry>({
     mutationFn: (share) => deletePublicShare(share.id),
     onSuccess: async (_, share) => {
       setPendingRevoke(null);
+      if (rotatedShare?.share.id === share.id) {
+        setRotatedShare(null);
+      }
       setFeedback({
         kind: 'success',
         text: `Revoked public share ${share.id} (${share.project}/${share.dashboard}).`,
@@ -204,6 +258,64 @@ export function PublicSharesTab({ canEdit = false }: { canEdit?: boolean }) {
             </Alert>
           )}
 
+          {rotatedShare && (() => {
+            const rotatedUrl = buildRotatedShareEmbedUrl(rotatedShare.share, rotatedShare.token);
+            const copyRotated = async (kind: 'url' | 'token', text: string) => {
+              try {
+                await navigator.clipboard.writeText(text);
+                setCopiedRotated(kind);
+                setTimeout(() => {
+                  setCopiedRotated((prev) => (prev === kind ? null : prev));
+                }, 2000);
+              } catch {
+                setFeedback({
+                  kind: 'error',
+                  text: 'Clipboard access failed. Copy the rotated URL or token manually.',
+                });
+              }
+            };
+            return (
+              <Alert severity="success" onClose={() => setRotatedShare(null)} sx={{ mb: 2 }}>
+                <Stack spacing={1}>
+                  <Typography variant="body2">
+                    Rotated token for share <strong>{rotatedShare.share.id}</strong> ({rotatedShare.share.project}/
+                    {rotatedShare.share.dashboard}). Copy the embed URL or token now — it will not be shown again.
+                  </Typography>
+                  <TextField
+                    label="Rotated Embed URL"
+                    size="small"
+                    fullWidth
+                    value={rotatedUrl}
+                    InputProps={{
+                      readOnly: true,
+                      sx: { fontFamily: 'monospace', fontSize: 12 },
+                      endAdornment: (
+                        <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+                          <Button
+                            size="small"
+                            startIcon={copiedRotated === 'url' ? <Check fontSize="small" /> : <ContentCopy fontSize="small" />}
+                            onClick={() => void copyRotated('url', rotatedUrl)}
+                            aria-label="Copy rotated embed URL"
+                          >
+                            {copiedRotated === 'url' ? 'Copied' : 'Copy URL'}
+                          </Button>
+                          <Button
+                            size="small"
+                            startIcon={copiedRotated === 'token' ? <Check fontSize="small" /> : <ContentCopy fontSize="small" />}
+                            onClick={() => void copyRotated('token', rotatedShare.token)}
+                            aria-label="Copy rotated token"
+                          >
+                            {copiedRotated === 'token' ? 'Copied' : 'Copy Token'}
+                          </Button>
+                        </Stack>
+                      ),
+                    }}
+                  />
+                </Stack>
+              </Alert>
+            );
+          })()}
+
           {error && (
             <Alert severity="error" sx={{ mb: 2 }}>
               {error.message || 'Failed to load public shares.'}
@@ -241,6 +353,7 @@ export function PublicSharesTab({ canEdit = false }: { canEdit?: boolean }) {
                     <TableCell>Share ID</TableCell>
                     <TableCell>Target</TableCell>
                     <TableCell>Allowed Namespaces</TableCell>
+                    <TableCell>Allowed Datasources</TableCell>
                     <TableCell>Created By</TableCell>
                     <TableCell>Created / Expires</TableCell>
                     <TableCell>Status</TableCell>
@@ -251,6 +364,7 @@ export function PublicSharesTab({ canEdit = false }: { canEdit?: boolean }) {
                   {shares.map((share) => {
                     const status = getPublicShareStatus(share);
                     const isRevoking = revokeMutation.isPending && revokeMutation.variables?.id === share.id;
+                    const isRotating = rotateMutation.isPending && rotateMutation.variables?.id === share.id;
                     return (
                       <TableRow key={share.id} hover>
                         <TableCell>
@@ -286,6 +400,19 @@ export function PublicSharesTab({ canEdit = false }: { canEdit?: boolean }) {
                           ) : (
                             <Typography variant="caption" color="text.secondary">
                               —
+                            </Typography>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {share.allowedDatasources && share.allowedDatasources.length > 0 ? (
+                            <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                              {share.allowedDatasources.map((ds) => (
+                                <Chip key={ds} size="small" variant="outlined" label={ds} />
+                              ))}
+                            </Stack>
+                          ) : (
+                            <Typography variant="caption" color="text.secondary">
+                              All project + global
                             </Typography>
                           )}
                         </TableCell>
@@ -329,11 +456,21 @@ export function PublicSharesTab({ canEdit = false }: { canEdit?: boolean }) {
                             </Tooltip>
                             <Button
                               size="small"
+                              variant="outlined"
+                              startIcon={<Refresh fontSize="small" />}
+                              onClick={() => rotateMutation.mutate(share)}
+                              disabled={isRotating || isRevoking}
+                              aria-label={`Rotate share ${share.id}`}
+                            >
+                              {isRotating ? 'Rotating...' : 'Rotate'}
+                            </Button>
+                            <Button
+                              size="small"
                               color="error"
                               variant="outlined"
                               startIcon={<DeleteOutline fontSize="small" />}
                               onClick={() => setPendingRevoke(share)}
-                              disabled={isRevoking}
+                              disabled={isRevoking || isRotating}
                               aria-label={`Revoke share ${share.id}`}
                             >
                               Revoke

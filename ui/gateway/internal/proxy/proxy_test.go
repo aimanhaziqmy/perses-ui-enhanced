@@ -1192,3 +1192,86 @@ func TestServeScopedMultiNamespaceJaegerFanoutAndMixedTraceByID(t *testing.T) {
 		t.Fatalf("v3 traces fanout dropped spans: %s", v3Body)
 	}
 }
+
+func TestFilterTraceResponseByNamespacesRejectsConflictingSpoofedAttributes(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+		wantOK  bool
+	}{
+		{
+			name:    "jaeger span with spoofed namespace alongside foreign k8s.namespace.name",
+			payload: `{"data":[{"traceID":"t1","spans":[{"spanID":"s1","processID":"p1","tags":[{"key":"k8s.namespace.name","value":"team-b"},{"key":"namespace","value":"team-a"}]}],"processes":{"p1":{"tags":[]}}}]}`,
+			wantOK:  false,
+		},
+		{
+			name:    "jaeger process with spoofed namespace alongside foreign kubernetes.pod_namespace",
+			payload: `{"data":[{"traceID":"t2","spans":[{"spanID":"s1","processID":"p1","tags":[]}],"processes":{"p1":{"tags":[{"key":"namespace","value":"team-a"},{"key":"kubernetes.pod_namespace","value":"team-b"}]}}}]}`,
+			wantOK:  false,
+		},
+		{
+			name:    "jaeger span with non-string namespace attribute fails closed",
+			payload: `{"data":[{"traceID":"t3","spans":[{"spanID":"s1","processID":"p1","tags":[{"key":"k8s.namespace.name","value":123},{"key":"namespace","value":"team-a"}]}],"processes":{"p1":{"tags":[]}}}]}`,
+			wantOK:  false,
+		},
+		{
+			name:    "jaeger span with consistent allowed namespace attributes succeeds",
+			payload: `{"data":[{"traceID":"t4","spans":[{"spanID":"s1","processID":"p1","tags":[{"key":"k8s.namespace.name","value":"team-a"},{"key":"namespace","value":"team-a"}]}],"processes":{"p1":{"tags":[]}}}]}`,
+			wantOK:  true,
+		},
+		{
+			name:    "jaeger process foreign k8s.namespace.name with spoofed span namespace fails closed",
+			payload: `{"data":[{"traceID":"t5","spans":[{"spanID":"s1","processID":"p1","tags":[{"key":"namespace","value":"team-a"}]}],"processes":{"p1":{"tags":[{"key":"k8s.namespace.name","value":"team-b"}]}}}]}`,
+			wantOK:  false,
+		},
+		{
+			name:    "otlp span with spoofed namespace alongside foreign k8s.namespace.name",
+			payload: `{"resourceSpans":[{"resource":{"attributes":[]},"scopeSpans":[{"spans":[{"spanId":"s1","attributes":[{"key":"namespace","value":{"stringValue":"team-a"}},{"key":"k8s.namespace.name","value":{"stringValue":"team-b"}}]}]}]}]}`,
+			wantOK:  false,
+		},
+		{
+			name:    "otlp resource foreign k8s.namespace.name with spoofed span namespace fails closed",
+			payload: `{"resourceSpans":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"team-b"}}]},"scopeSpans":[{"spans":[{"spanId":"s1","attributes":[{"key":"namespace","value":{"stringValue":"team-a"}}]}]}]}]}`,
+			wantOK:  false,
+		},
+		{
+			name:    "otlp resource with spoofed namespace alongside foreign kubernetes.namespace_name",
+			payload: `{"resourceSpans":[{"resource":{"attributes":[{"key":"namespace","value":{"stringValue":"team-a"}},{"key":"kubernetes.namespace_name","value":{"stringValue":"team-b"}}]},"scopeSpans":[{"spans":[{"spanId":"s1","attributes":[]}]}]}]}`,
+			wantOK:  false,
+		},
+		{
+			name:    "otlp span with non-string namespace attribute fails closed",
+			payload: `{"resourceSpans":[{"resource":{"attributes":[]},"scopeSpans":[{"spans":[{"spanId":"s1","attributes":[{"key":"namespace","value":{"stringValue":"team-a"}},{"key":"kubernetes.pod_namespace","value":{"intValue":"42"}}]}]}]}]}`,
+			wantOK:  false,
+		},
+		{
+			name:    "otlp span with consistent allowed attributes succeeds",
+			payload: `{"resourceSpans":[{"resource":{"attributes":[{"key":"k8s.namespace.name","value":{"stringValue":"team-a"}},{"key":"namespace","value":{"stringValue":"team-a"}}]},"scopeSpans":[{"spans":[{"spanId":"s1","attributes":[]}]}]}]}`,
+			wantOK:  true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, gotOK := FilterTraceResponseByNamespaces([]byte(tc.payload), []string{"team-a"})
+			if gotOK != tc.wantOK {
+				t.Errorf("FilterTraceResponseByNamespaces() ok = %v, want %v (payload=%s)", gotOK, tc.wantOK, tc.payload)
+			}
+		})
+	}
+}
+
+func TestBuildLogsQLNamespaceFilterExprAntiSpoofing(t *testing.T) {
+	expr := BuildLogsQLNamespaceFilterExpr([]string{"team-a", "team-b"})
+	pat := `^(team-a|team-b)$`
+	for _, field := range []string{"kubernetes.pod_namespace", "kubernetes.namespace_name", "namespace", "objectRef.namespace"} {
+		wantPos := field + `:~"` + pat + `"`
+		wantExcl := `(NOT ` + field + `:* OR ` + field + `:~"` + pat + `")`
+		if !strings.Contains(expr, wantPos) {
+			t.Errorf("missing positive clause %q in %s", wantPos, expr)
+		}
+		if !strings.Contains(expr, wantExcl) {
+			t.Errorf("missing anti-spoofing exclusion clause %q in %s", wantExcl, expr)
+		}
+	}
+}

@@ -7,6 +7,7 @@ export interface PublicShareEntry {
   panel?: string;
   label?: string;
   allowedNamespaces: string[];
+  allowedDatasources?: string[];
   createdBy: string;
   createdAt: string;
   expiresAt?: string;
@@ -22,6 +23,7 @@ export interface CreatePublicShareInput {
   panel?: string;
   label?: string;
   allowedNamespaces: string[];
+  allowedDatasources?: string[];
   expiresAt?: string;
 }
 
@@ -51,6 +53,10 @@ export function normalizePublicShareEntry(raw: unknown): PublicShareEntry | null
   const allowedNamespaces = Array.from(
     new Set(rawNs.map((ns) => (typeof ns === 'string' ? ns.trim() : '')).filter(Boolean)),
   );
+  const rawDs = Array.isArray(item.allowedDatasources) ? item.allowedDatasources : [];
+  const allowedDatasources = Array.from(
+    new Set(rawDs.map((ds) => (typeof ds === 'string' ? ds.trim() : '')).filter(Boolean)),
+  );
 
   return {
     id,
@@ -59,6 +65,7 @@ export function normalizePublicShareEntry(raw: unknown): PublicShareEntry | null
     ...(panel ? { panel } : {}),
     ...(label ? { label } : {}),
     allowedNamespaces,
+    ...(allowedDatasources.length > 0 ? { allowedDatasources } : {}),
     createdBy: typeof item.createdBy === 'string' ? item.createdBy : '',
     createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
     ...(expiresAt ? { expiresAt } : {}),
@@ -89,11 +96,47 @@ export async function fetchPublicShares(): Promise<PublicSharesConfig> {
   return normalizePublicSharesConfig(raw);
 }
 
+function normalizeStringList(values?: string[]): string[] {
+  if (!Array.isArray(values)) return [];
+  return Array.from(new Set(values.map((v) => (typeof v === 'string' ? v.trim() : '')).filter(Boolean)));
+}
+
 export async function createPublicShare(input: CreatePublicShareInput): Promise<CreatePublicShareResponse> {
-  const res = await apiSendJson<CreatePublicShareResponse>('/api/shares', 'POST', input);
+  const label = input.label?.trim() || undefined;
+  const panel = input.panel?.trim() || undefined;
+  const expiresAt = input.expiresAt?.trim() || undefined;
+  const allowedNamespaces = normalizeStringList(input.allowedNamespaces);
+  const allowedDatasources = normalizeStringList(input.allowedDatasources);
+  const payload: CreatePublicShareInput = {
+    project: input.project.trim(),
+    dashboard: input.dashboard.trim(),
+    ...(panel ? { panel } : {}),
+    ...(label ? { label } : {}),
+    allowedNamespaces,
+    ...(allowedDatasources.length > 0 ? { allowedDatasources } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
+  };
+
+  const res = await apiSendJson<CreatePublicShareResponse>('/api/shares', 'POST', payload);
   const normalized = normalizePublicShareEntry(res?.share);
   if (!normalized || typeof res?.token !== 'string' || !res.token.trim()) {
     throw new Error('Invalid create share response from BFF');
+  }
+  return {
+    share: normalized,
+    token: res.token.trim(),
+  };
+}
+
+export async function rotatePublicShare(id: string): Promise<CreatePublicShareResponse> {
+  const res = await apiSendJson<CreatePublicShareResponse>(
+    `/api/shares/${encodeURIComponent(id)}/rotate`,
+    'POST',
+    {},
+  );
+  const normalized = normalizePublicShareEntry(res?.share);
+  if (!normalized || typeof res?.token !== 'string' || !res.token.trim()) {
+    throw new Error('Invalid rotate share response from BFF');
   }
   return {
     share: normalized,

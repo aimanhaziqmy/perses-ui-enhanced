@@ -51,6 +51,7 @@ export const queryKeys = {
   sessionMe: ['perses', 'session-me'] as const,
   roleViewPermissions: ['perses', 'role-view-permissions'] as const,
   publicShares: ['perses', 'public-shares'] as const,
+  publicShareResolve: (token: string) => ['perses', 'public-share-resolve', token] as const,
 
   // Proxy-backed queries: prefixed with 'proxy' and scoped by active namespace(s)
   proxyPrefix: ['proxy'] as const,

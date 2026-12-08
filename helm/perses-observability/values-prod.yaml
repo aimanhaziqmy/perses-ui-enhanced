@@ -1,0 +1,33 @@
+# Production-hardened Helm values overlay for perses-observability.
+# Usage:
+#   helm upgrade --install observability . \
+#     --namespace observability \
+#     -f values.yaml \
+#     -f values-prod.yaml \
+#     --set persesAuth.nativeAdminPassword="<strong-password>" \
+#     --set persesAuth.encryptionKey="<32-byte-secret-key>" \
+#     --set persesAuth.bffReaderPassword="<strong-bff-password>" \
+#     --set vmauth.adminPassword="<strong-vmauth-admin-password>" \
+#     --set vmauth.persesPassword="<strong-vmauth-perses-password>" \
+#     --set vmauth.flagsAuthKey="<strong-flags-auth-key>"
+
+perses:
+  config:
+    security:
+      cookie:
+        # Require HTTPS/TLS for all Perses auth cookies in production.
+        secure: true
+
+observabilityUi:
+  # Restrict trusted proxy CIDRs to loopback by default so untrusted in-cluster pods
+  # cannot spoof X-Forwarded-User / X-Auth-Request-User identity headers.
+  # If an in-cluster Gateway/Ingress/oauth2-proxy pod forwards identity headers to
+  # observability-ui, override this with the exact ingress/gateway pod or subnet CIDR
+  # (e.g., ["127.0.0.1/32", "::1/128", "10.42.1.0/24"]).
+  trustedProxyCidrs:
+    - 127.0.0.1/32
+    - ::1/128
+
+  # Enforce server-side multi-tenant Kubernetes namespace isolation on all /proxy/* queries.
+  workspaceIsolation:
+    enabled: true

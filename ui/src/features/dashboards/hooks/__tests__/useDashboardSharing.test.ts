@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockCreatePublicShare = vi.fn();
 const mockDeletePublicShare = vi.fn();
+const mockRotatePublicShare = vi.fn();
 
 vi.mock('@/lib/api/publicShares', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api/publicShares')>('@/lib/api/publicShares');
@@ -9,10 +10,14 @@ vi.mock('@/lib/api/publicShares', async () => {
     ...actual,
     createPublicShare: (...args: unknown[]) => mockCreatePublicShare(...args),
     deletePublicShare: (...args: unknown[]) => mockDeletePublicShare(...args),
+    rotatePublicShare: (...args: unknown[]) => mockRotatePublicShare(...args),
   };
 });
 
 import {
+  computeShareExpiresAt,
+  hasShareSettingsChanged,
+  normalizeShareDatasources,
   normalizeShareNamespaceScopes,
   publishDashboardPublicShare,
   resolveInitialShareNamespaceScope,
@@ -81,6 +86,7 @@ describe('publishDashboardPublicShare', () => {
   beforeEach(() => {
     mockCreatePublicShare.mockReset();
     mockDeletePublicShare.mockReset();
+    mockRotatePublicShare.mockReset();
   });
 
   it('sends all selected namespaces in allowedNamespaces (trimmed and deduplicated)', async () => {
@@ -167,5 +173,143 @@ describe('publishDashboardPublicShare', () => {
 
     expect(mockDeletePublicShare).not.toHaveBeenCalled();
     expect(mockCreatePublicShare).not.toHaveBeenCalled();
+  });
+
+  it('uses atomic rotatePublicShare when activePublicShare settings have not changed', async () => {
+    const activeShare = {
+      id: 'sh-existing',
+      project: 'obs',
+      dashboard: 'cluster-overview',
+      label: 'NOC TV',
+      allowedNamespaces: ['payments-prod', 'observability'],
+      allowedDatasources: ['prom-main'],
+      createdBy: 'admin',
+      createdAt: '2026-12-01T00:00:00Z',
+      expiresAt: '2026-12-15T00:00:00Z',
+    };
+    mockRotatePublicShare.mockResolvedValue({
+      share: activeShare,
+      token: 'rotated-tok-789',
+    });
+
+    const result = await publishDashboardPublicShare({
+      project: 'obs',
+      dashboard: 'cluster-overview',
+      label: '  NOC TV  ',
+      allowedDatasources: ['prom-main'],
+      expiresAt: activeShare.expiresAt,
+      expirationPreset: 'keep',
+      shareNamespaceScope: ['observability', 'payments-prod'],
+      activePublicShare: activeShare,
+    });
+
+    expect(mockRotatePublicShare).toHaveBeenCalledWith('sh-existing');
+    expect(mockDeletePublicShare).not.toHaveBeenCalled();
+    expect(mockCreatePublicShare).not.toHaveBeenCalled();
+    expect(result).toEqual({ id: 'sh-existing', token: 'rotated-tok-789' });
+  });
+
+  it('replaces share when label, allowedDatasources, or expiration changed', async () => {
+    const activeShare = {
+      id: 'sh-existing',
+      project: 'obs',
+      dashboard: 'cluster-overview',
+      label: 'NOC TV',
+      allowedNamespaces: ['payments-prod'],
+      allowedDatasources: ['prom-main'],
+      createdBy: 'admin',
+      createdAt: '2026-12-01T00:00:00Z',
+    };
+    mockDeletePublicShare.mockResolvedValue(undefined);
+    mockCreatePublicShare.mockResolvedValue({
+      share: {
+        ...activeShare,
+        id: 'sh-replaced',
+        label: 'Customer Portal',
+        allowedDatasources: ['prom-main', 'loki-prod'],
+        expiresAt: '2026-12-15T00:00:00Z',
+      },
+      token: 'replaced-tok-999',
+    });
+
+    const result = await publishDashboardPublicShare({
+      project: 'obs',
+      dashboard: 'cluster-overview',
+      label: 'Customer Portal',
+      allowedDatasources: ['prom-main', 'loki-prod', 'prom-main'],
+      expiresAt: '2026-12-15T00:00:00Z',
+      expirationPreset: '7d',
+      shareNamespaceScope: ['payments-prod'],
+      activePublicShare: activeShare,
+    });
+
+    expect(mockRotatePublicShare).not.toHaveBeenCalled();
+    expect(mockDeletePublicShare).toHaveBeenCalledWith('sh-existing');
+    expect(mockCreatePublicShare).toHaveBeenCalledWith({
+      project: 'obs',
+      dashboard: 'cluster-overview',
+      panel: undefined,
+      label: 'Customer Portal',
+      allowedNamespaces: ['payments-prod'],
+      allowedDatasources: ['prom-main', 'loki-prod'],
+      expiresAt: '2026-12-15T00:00:00Z',
+    });
+    expect(result).toEqual({ id: 'sh-replaced', token: 'replaced-tok-999' });
+  });
+});
+
+describe('share v2 helpers (datasources, expiration, change detection)', () => {
+  it('normalizes allowedDatasources by trimming and deduplicating', () => {
+    expect(normalizeShareDatasources([' prom-main ', '', 'loki', 'prom-main'])).toEqual(['prom-main', 'loki']);
+  });
+
+  it('computes ISO expiration timestamps from presets', () => {
+    const baseMs = Date.parse('2026-12-08T00:00:00.000Z');
+    expect(computeShareExpiresAt('never', undefined, baseMs)).toBeUndefined();
+    expect(computeShareExpiresAt('24h', undefined, baseMs)).toBe('2026-12-09T00:00:00.000Z');
+    expect(computeShareExpiresAt('7d', undefined, baseMs)).toBe('2026-12-15T00:00:00.000Z');
+    expect(computeShareExpiresAt('30d', undefined, baseMs)).toBe('2027-01-07T00:00:00.000Z');
+    expect(computeShareExpiresAt('keep', '2026-12-20T00:00:00.000Z', baseMs)).toBe('2026-12-20T00:00:00.000Z');
+  });
+
+  it('detects whether share settings changed accurately', () => {
+    const baseShare = {
+      id: 'sh-1',
+      project: 'obs',
+      dashboard: 'dash',
+      label: 'NOC',
+      allowedNamespaces: ['ns-a', 'ns-b'],
+      allowedDatasources: ['ds-1'],
+      createdBy: 'admin',
+      createdAt: '2026-12-08T00:00:00Z',
+      expiresAt: '2026-12-15T00:00:00Z',
+    };
+
+    expect(
+      hasShareSettingsChanged(baseShare, {
+        allowedNamespaces: ['ns-b', 'ns-a'],
+        allowedDatasources: ['ds-1'],
+        label: 'NOC',
+        expirationPreset: 'keep',
+      }),
+    ).toBe(false);
+
+    expect(
+      hasShareSettingsChanged(baseShare, {
+        allowedNamespaces: ['ns-a', 'ns-b'],
+        allowedDatasources: [],
+        label: 'NOC',
+        expirationPreset: 'keep',
+      }),
+    ).toBe(true);
+
+    expect(
+      hasShareSettingsChanged(baseShare, {
+        allowedNamespaces: ['ns-a', 'ns-b'],
+        allowedDatasources: ['ds-1'],
+        label: 'NOC',
+        expirationPreset: '30d',
+      }),
+    ).toBe(true);
   });
 });

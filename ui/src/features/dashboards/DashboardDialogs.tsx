@@ -28,6 +28,7 @@ import ContentCopy from 'mdi-material-ui/ContentCopy';
 import React from 'react';
 
 import { type PublicShareEntry, isPublicShareFeatureEnabled } from '@/lib/api/publicShares';
+import type { ShareExpirationPreset } from './hooks/useDashboardSharing';
 
 export interface DashboardDialogsProps {
   // Project create/delete
@@ -114,6 +115,13 @@ export interface DashboardDialogsProps {
   availableNamespaces: string[];
   shareNamespaceScope: string[];
   onChangeShareNamespaceScope: (val: string[]) => void;
+  shareLabel?: string;
+  onChangeShareLabel?: (val: string) => void;
+  shareExpirationPreset?: ShareExpirationPreset;
+  onChangeShareExpirationPreset?: (val: ShareExpirationPreset) => void;
+  availableDatasources?: string[];
+  shareAllowedDatasources?: string[];
+  onChangeShareAllowedDatasources?: (val: string[]) => void;
   activePublicShare: PublicShareEntry | undefined;
   createdShareToken: string | null;
   shareSaving: boolean;
@@ -245,6 +253,64 @@ export function ShareNamespaceScopeField({
   );
 }
 
+export interface ShareAllowedDatasourcesFieldProps {
+  availableDatasources: string[];
+  shareAllowedDatasources: string[];
+  onChangeShareAllowedDatasources: (val: string[]) => void;
+  shareSaving: boolean;
+}
+
+export function ShareAllowedDatasourcesField({
+  availableDatasources,
+  shareAllowedDatasources,
+  onChangeShareAllowedDatasources,
+  shareSaving,
+}: ShareAllowedDatasourcesFieldProps) {
+  const options = Array.from(new Set([...availableDatasources, ...shareAllowedDatasources])).sort((a, b) =>
+    a.localeCompare(b),
+  );
+  const selectedSet = new Set(shareAllowedDatasources);
+
+  return (
+    <FormControl size="small" fullWidth>
+      <InputLabel id="share-ds-scope-label" shrink>
+        Allowed Datasources (optional)
+      </InputLabel>
+      <Select
+        multiple
+        displayEmpty
+        notched
+        labelId="share-ds-scope-label"
+        label="Allowed Datasources (optional)"
+        value={shareAllowedDatasources}
+        renderValue={(selected) => {
+          if (selected.length === 0) return 'All project + global datasources';
+          return selected.join(', ');
+        }}
+        onChange={(e) => {
+          const rawValue = e.target.value;
+          const next = typeof rawValue === 'string' ? rawValue.split(',') : rawValue;
+          onChangeShareAllowedDatasources(next);
+        }}
+        disabled={shareSaving}
+      >
+        {options.length === 0 ? (
+          <MenuItem disabled value="">
+            No project or global datasources discovered
+          </MenuItem>
+        ) : (
+          options.map((ds) => (
+            <MenuItem key={ds} value={ds}>
+              <Checkbox size="small" checked={selectedSet.has(ds)} />
+              <ListItemText primary={ds} />
+            </MenuItem>
+          ))
+        )}
+      </Select>
+    </FormControl>
+  );
+}
+
 export function DashboardDialogs({
   createProjOpen,
   onCloseCreateProj,
@@ -321,6 +387,13 @@ export function DashboardDialogs({
   availableNamespaces,
   shareNamespaceScope,
   onChangeShareNamespaceScope,
+  shareLabel = '',
+  onChangeShareLabel,
+  shareExpirationPreset = 'never',
+  onChangeShareExpirationPreset,
+  availableDatasources = [],
+  shareAllowedDatasources = [],
+  onChangeShareAllowedDatasources,
   activePublicShare,
   createdShareToken,
   shareSaving,
@@ -784,6 +857,49 @@ export function DashboardDialogs({
                       workspaceIsolationEnabled={workspaceIsolationEnabled}
                       shareTargetKey={shareTargetKey}
                     />
+                    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+                      <TextField
+                        label="Label (optional)"
+                        size="small"
+                        fullWidth
+                        placeholder="e.g. NOC Wallboard"
+                        value={shareLabel}
+                        onChange={(e) => onChangeShareLabel?.(e.target.value)}
+                        disabled={shareSaving}
+                      />
+                      <FormControl size="small" fullWidth>
+                        <InputLabel id="share-expiration-label">Expiration</InputLabel>
+                        <Select
+                          labelId="share-expiration-label"
+                          label="Expiration"
+                          value={
+                            shareExpirationPreset === 'keep' && !activePublicShare?.expiresAt
+                              ? 'never'
+                              : shareExpirationPreset
+                          }
+                          onChange={(e) => onChangeShareExpirationPreset?.(e.target.value as ShareExpirationPreset)}
+                          disabled={shareSaving}
+                        >
+                          {activePublicShare?.expiresAt && (
+                            <MenuItem value="keep">
+                              Keep existing ({new Date(activePublicShare.expiresAt).toLocaleString()})
+                            </MenuItem>
+                          )}
+                          <MenuItem value="never">Never</MenuItem>
+                          <MenuItem value="24h">24 hours</MenuItem>
+                          <MenuItem value="7d">7 days</MenuItem>
+                          <MenuItem value="30d">30 days</MenuItem>
+                        </Select>
+                      </FormControl>
+                    </Stack>
+                    {onChangeShareAllowedDatasources && (
+                      <ShareAllowedDatasourcesField
+                        availableDatasources={availableDatasources}
+                        shareAllowedDatasources={shareAllowedDatasources}
+                        onChangeShareAllowedDatasources={onChangeShareAllowedDatasources}
+                        shareSaving={shareSaving}
+                      />
+                    )}
                     <Stack direction="row" spacing={1} alignItems="center">
                       <Button
                         variant="contained"

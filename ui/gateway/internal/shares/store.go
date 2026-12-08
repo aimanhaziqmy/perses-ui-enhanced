@@ -44,62 +44,71 @@ var (
 // ShareRecord is the persisted form stored in Kubernetes Secret or local JSON file.
 // Only the SHA-256 token hash is stored; plaintext tokens are never persisted.
 type ShareRecord struct {
-	ID                string     `json:"id"`
-	TokenHash         string     `json:"tokenHash"`
-	Project           string     `json:"project"`
-	Dashboard         string     `json:"dashboard"`
-	Panel             string     `json:"panel,omitempty"`
-	Label             string     `json:"label,omitempty"`
-	AllowedNamespaces []string   `json:"allowedNamespaces"`
-	CreatedBy         string     `json:"createdBy"`
-	CreatedAt         time.Time  `json:"createdAt"`
-	ExpiresAt         *time.Time `json:"expiresAt,omitempty"`
+	ID                 string     `json:"id"`
+	TokenHash          string     `json:"tokenHash"`
+	Project            string     `json:"project"`
+	Dashboard          string     `json:"dashboard"`
+	Panel              string     `json:"panel,omitempty"`
+	Label              string     `json:"label,omitempty"`
+	AllowedNamespaces  []string   `json:"allowedNamespaces"`
+	AllowedDatasources []string   `json:"allowedDatasources,omitempty"`
+	CreatedBy          string     `json:"createdBy"`
+	CreatedAt          time.Time  `json:"createdAt"`
+	ExpiresAt          *time.Time `json:"expiresAt,omitempty"`
 }
 
 // ShareView is the external API representation omitting TokenHash.
 type ShareView struct {
-	ID                string     `json:"id"`
-	Project           string     `json:"project"`
-	Dashboard         string     `json:"dashboard"`
-	Panel             string     `json:"panel,omitempty"`
-	Label             string     `json:"label,omitempty"`
-	AllowedNamespaces []string   `json:"allowedNamespaces"`
-	CreatedBy         string     `json:"createdBy"`
-	CreatedAt         time.Time  `json:"createdAt"`
-	ExpiresAt         *time.Time `json:"expiresAt,omitempty"`
+	ID                 string     `json:"id"`
+	Project            string     `json:"project"`
+	Dashboard          string     `json:"dashboard"`
+	Panel              string     `json:"panel,omitempty"`
+	Label              string     `json:"label,omitempty"`
+	AllowedNamespaces  []string   `json:"allowedNamespaces"`
+	AllowedDatasources []string   `json:"allowedDatasources,omitempty"`
+	CreatedBy          string     `json:"createdBy"`
+	CreatedAt          time.Time  `json:"createdAt"`
+	ExpiresAt          *time.Time `json:"expiresAt,omitempty"`
 }
 
 // ToView strips TokenHash and returns a safe copy.
 func (r ShareRecord) ToView() ShareView {
 	ns := make([]string, len(r.AllowedNamespaces))
 	copy(ns, r.AllowedNamespaces)
+	var ds []string
+	if len(r.AllowedDatasources) > 0 {
+		ds = make([]string, len(r.AllowedDatasources))
+		copy(ds, r.AllowedDatasources)
+	}
 	var exp *time.Time
 	if r.ExpiresAt != nil {
 		t := *r.ExpiresAt
 		exp = &t
 	}
 	return ShareView{
-		ID:                r.ID,
-		Project:           r.Project,
-		Dashboard:         r.Dashboard,
-		Panel:             r.Panel,
-		Label:             r.Label,
-		AllowedNamespaces: ns,
-		CreatedBy:         r.CreatedBy,
-		CreatedAt:         r.CreatedAt,
-		ExpiresAt:         exp,
+		ID:                 r.ID,
+		Project:            r.Project,
+		Dashboard:          r.Dashboard,
+		Panel:              r.Panel,
+		Label:              r.Label,
+		AllowedNamespaces:  ns,
+		AllowedDatasources: ds,
+		CreatedBy:          r.CreatedBy,
+		CreatedAt:          r.CreatedAt,
+		ExpiresAt:          exp,
 	}
 }
 
 // CreateInput holds validated parameters for creating a new public share.
 type CreateInput struct {
-	Project           string     `json:"project"`
-	Dashboard         string     `json:"dashboard"`
-	Panel             string     `json:"panel,omitempty"`
-	Label             string     `json:"label,omitempty"`
-	AllowedNamespaces []string   `json:"allowedNamespaces"`
-	CreatedBy         string     `json:"-"`
-	ExpiresAt         *time.Time `json:"expiresAt,omitempty"`
+	Project            string     `json:"project"`
+	Dashboard          string     `json:"dashboard"`
+	Panel              string     `json:"panel,omitempty"`
+	Label              string     `json:"label,omitempty"`
+	AllowedNamespaces  []string   `json:"allowedNamespaces"`
+	AllowedDatasources []string   `json:"allowedDatasources,omitempty"`
+	CreatedBy          string     `json:"-"`
+	ExpiresAt          *time.Time `json:"expiresAt,omitempty"`
 }
 
 type storedPayload struct {
@@ -183,6 +192,28 @@ func normalizeAndValidateNamespaces(raw []string, isolationEnabled bool) ([]stri
 	return out, nil
 }
 
+func normalizeStringList(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; !ok {
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // Load refreshes the in-memory cache from the persistence backend.
 func (s *Store) Load(ctx context.Context) error {
 	recs, err := s.backend.Load(ctx)
@@ -257,16 +288,17 @@ func (s *Store) Create(ctx context.Context, input CreateInput) (ShareView, strin
 	}
 
 	rec := ShareRecord{
-		ID:                id,
-		TokenHash:         HashToken(plaintextToken),
-		Project:           project,
-		Dashboard:         dashboard,
-		Panel:             strings.TrimSpace(input.Panel),
-		Label:             strings.TrimSpace(input.Label),
-		AllowedNamespaces: namespaces,
-		CreatedBy:         strings.TrimSpace(input.CreatedBy),
-		CreatedAt:         now,
-		ExpiresAt:         expiresAt,
+		ID:                 id,
+		TokenHash:          HashToken(plaintextToken),
+		Project:            project,
+		Dashboard:          dashboard,
+		Panel:              strings.TrimSpace(input.Panel),
+		Label:              strings.TrimSpace(input.Label),
+		AllowedNamespaces:  namespaces,
+		AllowedDatasources: normalizeStringList(input.AllowedDatasources),
+		CreatedBy:          strings.TrimSpace(input.CreatedBy),
+		CreatedAt:          now,
+		ExpiresAt:          expiresAt,
 	}
 
 	s.mu.Lock()
@@ -333,6 +365,55 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+// Rotate atomically replaces the token hash on an existing share record while preserving all metadata.
+func (s *Store) Rotate(ctx context.Context, id string) (ShareView, string, error) {
+	target := strings.TrimSpace(id)
+	if target == "" {
+		return ShareView{}, "", ErrShareNotFound
+	}
+
+	plaintextToken, err := randomHex(32)
+	if err != nil {
+		return ShareView{}, "", fmt.Errorf("generate share token: %w", err)
+	}
+	nextHash := HashToken(plaintextToken)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	existing, loadErr := s.backend.Load(ctx)
+	if loadErr != nil {
+		return ShareView{}, "", loadErr
+	}
+	s.records = existing
+	s.loaded = true
+	s.loadedAt = s.now()
+
+	idx := -1
+	for i, r := range s.records {
+		if r.ID == target {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return ShareView{}, "", ErrShareNotFound
+	}
+
+	next := make([]ShareRecord, len(s.records))
+	copy(next, s.records)
+	updated := next[idx]
+	updated.TokenHash = nextHash
+	next[idx] = updated
+
+	if err := s.backend.Save(ctx, next); err != nil {
+		return ShareView{}, "", err
+	}
+	s.records = next
+	s.loadedAt = s.now()
+	return updated.ToView(), plaintextToken, nil
+}
+
 // Resolve validates a plaintext share token against stored SHA-256 hashes using constant-time comparison.
 func (s *Store) Resolve(ctx context.Context, plaintextToken string) (*ShareRecord, error) {
 	trimmed := strings.TrimSpace(plaintextToken)
@@ -353,6 +434,9 @@ func (s *Store) Resolve(ctx context.Context, plaintextToken string) (*ShareRecor
 			subtle.ConstantTimeCompare([]byte(rec.TokenHash), candidateHash) == 1 {
 			cp := rec
 			cp.AllowedNamespaces = append([]string(nil), rec.AllowedNamespaces...)
+			if len(rec.AllowedDatasources) > 0 {
+				cp.AllowedDatasources = append([]string(nil), rec.AllowedDatasources...)
+			}
 			if rec.ExpiresAt != nil {
 				t := *rec.ExpiresAt
 				cp.ExpiresAt = &t

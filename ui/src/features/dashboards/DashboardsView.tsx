@@ -15,6 +15,7 @@ import {
 import { fetchFolders } from '@/lib/api/folders';
 import { ForbiddenError } from '@/lib/api/http';
 import { fetchProjects } from '@/lib/api/projects';
+import { resolvePublicShare } from '@/lib/api/publicShares';
 import { queryKeys } from '@/lib/api/queryKeys';
 import { DashboardBrowserCard } from './DashboardBrowserCard';
 import { DashboardDetailPanel } from './DashboardDetailPanel';
@@ -59,6 +60,7 @@ export function DashboardsView({
   const embedDashboard = embedMatch ? decodeURIComponent(embedMatch[2]) : embedSearchParams.get('dashboard') || '';
   const embedPanelKey = isEmbed ? embedSearchParams.get('panel') || '' : '';
   const embedBare = isEmbed && embedSearchParams.get('bare') === '1';
+  const embedShareToken = isEmbed ? (embedSearchParams.get('share') || '').trim() : '';
 
   const [viewMode, setViewMode] = useState<'list' | 'detail'>(() =>
     isEmbed || (embedProject && embedDashboard) ? 'detail' : 'list',
@@ -211,13 +213,27 @@ export function DashboardsView({
   }, [dashboards, selectedDashboardName, isEmbed]);
 
   const {
+    data: resolvedPublicShare,
+    isInitialLoading: resolvingPublicShare,
+    error: publicShareResolveError,
+  } = useQuery({
+    queryKey: queryKeys.publicShareResolve(embedShareToken),
+    queryFn: () => resolvePublicShare(embedShareToken),
+    enabled: isEmbed && Boolean(embedShareToken),
+    retry: false,
+  });
+
+  const {
     data: activeDashboard,
     isInitialLoading: loadingActiveDashboard,
     error: activeDashboardError,
   } = useQuery<DashboardResource, Error>({
     queryKey: ['perses', 'dashboard', selectedProject, selectedDashboardName],
     queryFn: () => fetchDashboard(selectedProject, selectedDashboardName),
-    enabled: (viewMode === 'detail' || isEmbed) && Boolean(selectedProject && selectedDashboardName),
+    enabled:
+      (viewMode === 'detail' || isEmbed) &&
+      Boolean(selectedProject && selectedDashboardName) &&
+      (!embedShareToken || Boolean(resolvedPublicShare)),
   });
 
   const displayedDashboard = useMemo(() => {
@@ -426,8 +442,8 @@ export function DashboardsView({
           dashboards={dashboards}
           loadingDashboards={loadingDashboards}
           dashboardsError={dashboardsError}
-          loadingActiveDashboard={loadingActiveDashboard}
-          activeDashboardError={activeDashboardError}
+          loadingActiveDashboard={loadingActiveDashboard || (isEmbed && Boolean(embedShareToken) && resolvingPublicShare)}
+          activeDashboardError={publicShareResolveError instanceof Error ? publicShareResolveError : activeDashboardError}
           displayedDashboard={displayedDashboard}
           userPreferenceTimezone={userPreferenceTimezone}
           startInEditMode={startInEditMode}
@@ -526,6 +542,13 @@ export function DashboardsView({
         availableNamespaces={availableNamespaces}
         shareNamespaceScope={sharing.shareNamespaceScope}
         onChangeShareNamespaceScope={sharing.setShareNamespaceScope}
+        shareLabel={sharing.shareLabel}
+        onChangeShareLabel={sharing.setShareLabel}
+        shareExpirationPreset={sharing.shareExpirationPreset}
+        onChangeShareExpirationPreset={sharing.setShareExpirationPreset}
+        availableDatasources={sharing.availableDatasources}
+        shareAllowedDatasources={sharing.shareAllowedDatasources}
+        onChangeShareAllowedDatasources={sharing.setShareAllowedDatasources}
         activePublicShare={sharing.activePublicShare}
         createdShareToken={
           sharing.activePublicShare && sharing.createdShareToken?.id === sharing.activePublicShare.id

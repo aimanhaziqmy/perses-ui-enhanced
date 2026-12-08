@@ -11,7 +11,7 @@ import ShareVariantOutline from 'mdi-material-ui/ShareVariantOutline';
 import { useMemo } from 'react';
 
 import { usePersesDatasourceApi, useScopedDatasources } from '@/lib/api/datasources';
-import { ForbiddenError } from '@/lib/api/http';
+import { ForbiddenError, UnauthorizedError, UserFriendlyError, getActivePublicShareToken } from '@/lib/api/http';
 import { DashboardDatasourcesIndicator } from './DashboardDatasourcesIndicator';
 import { resolveDashboardDatasources } from './resolveDashboardDatasources';
 
@@ -109,7 +109,16 @@ export function DashboardDetailPanel({
         </Alert>
       )}
       {activeDashboardError && (
-        <Alert severity="error">Failed to load dashboard payload: {activeDashboardError.message}</Alert>
+        <Alert severity="error">
+          {isEmbed &&
+          (Boolean(getActivePublicShareToken()) || activeDashboardError instanceof UnauthorizedError) &&
+          (activeDashboardError instanceof UnauthorizedError ||
+            activeDashboardError instanceof ForbiddenError ||
+            (activeDashboardError instanceof UserFriendlyError &&
+              [401, 403, 404].includes(activeDashboardError.statusCode)))
+            ? 'This public share link has expired, been revoked, or is invalid.'
+            : `Failed to load dashboard payload: ${activeDashboardError.message}`}
+        </Alert>
       )}
 
       {(loadingDashboards || loadingActiveDashboard) && selectedProject && (

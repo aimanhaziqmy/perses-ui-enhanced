@@ -95,6 +95,52 @@ func TestLoadFromLookup(t *testing.T) {
 	if len(cfg.TrustedProxyCIDRs) != 3 {
 		t.Errorf("TrustedProxyCIDRs len = %d, want 3", len(cfg.TrustedProxyCIDRs))
 	}
+	if cfg.RateLimitResolveRPS != DefaultRateLimitRPS || cfg.RateLimitAuthRPS != DefaultRateLimitRPS {
+		t.Errorf("default rate limits = (%v, %v), want (%v, %v)", cfg.RateLimitResolveRPS, cfg.RateLimitAuthRPS, DefaultRateLimitRPS, DefaultRateLimitRPS)
+	}
+}
+
+func TestLoadFromLookupSecurityAndRateLimitConfig(t *testing.T) {
+	env := map[string]string{
+		"ALLOWED_ORIGINS":        "https://Perses.Example.com/, http://localhost:3000",
+		"RATE_LIMIT_RESOLVE_RPS": "25.5",
+		"RATE_LIMIT_AUTH_RPS":    "0",
+		"AUDIT_LOG_PATH":         "/var/log/perses-bff/audit.jsonl",
+	}
+	lookup := func(k string) (string, bool) {
+		v, ok := env[k]
+		return v, ok
+	}
+	cfg, err := LoadFromLookup(lookup, "")
+	if err != nil {
+		t.Fatalf("LoadFromLookup failed: %v", err)
+	}
+	if len(cfg.AllowedOrigins) != 2 || cfg.AllowedOrigins[0] != "https://perses.example.com" || cfg.AllowedOrigins[1] != "http://localhost:3000" {
+		t.Errorf("AllowedOrigins = %v", cfg.AllowedOrigins)
+	}
+	if cfg.RateLimitResolveRPS != 25.5 {
+		t.Errorf("RateLimitResolveRPS = %v, want 25.5", cfg.RateLimitResolveRPS)
+	}
+	if cfg.RateLimitAuthRPS != 0 {
+		t.Errorf("RateLimitAuthRPS = %v, want 0", cfg.RateLimitAuthRPS)
+	}
+	if cfg.AuditLogPath != "/var/log/perses-bff/audit.jsonl" {
+		t.Errorf("AuditLogPath = %q", cfg.AuditLogPath)
+	}
+
+	// Reject invalid rate limit & origin
+	for _, badEnv := range []map[string]string{
+		{"RATE_LIMIT_RESOLVE_RPS": "-1"},
+		{"RATE_LIMIT_AUTH_RPS": "NaN"},
+		{"ALLOWED_ORIGINS": "ftp://example.com"},
+	} {
+		if _, err := LoadFromLookup(func(k string) (string, bool) {
+			v, ok := badEnv[k]
+			return v, ok
+		}, ""); err == nil {
+			t.Errorf("expected error for %v", badEnv)
+		}
+	}
 }
 
 func TestLoadFromLookupMissingPasswordFileFails(t *testing.T) {

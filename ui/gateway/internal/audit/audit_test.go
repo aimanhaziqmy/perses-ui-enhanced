@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -139,5 +141,55 @@ func TestAuditMiddlewareSchemaAndFloatSeconds(t *testing.T) {
 	}
 	if _, err := time.Parse(time.RFC3339, rawMap["timestamp"].(string)); err != nil {
 		t.Errorf("timestamp not valid RFC3339: %v", rawMap["timestamp"])
+	}
+}
+
+func TestOpenFileAuditSink(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "nested", "audit.jsonl")
+	f, err := OpenFile(logPath)
+	if err != nil {
+		t.Fatalf("OpenFile failed: %v", err)
+	}
+	logger := NewLogger(f, nil)
+	logger.Log(Record{
+		AuditType: "share_create",
+		Actor:     "admin",
+		Method:    "POST",
+		URI:       "/api/shares",
+		Status:    201,
+		ShareID:   "abc123",
+	})
+	_ = f.Close()
+
+	// Verify append mode on reopen
+	f2, err := OpenFile(logPath)
+	if err != nil {
+		t.Fatalf("OpenFile reopen failed: %v", err)
+	}
+	logger2 := NewLogger(f2, nil)
+	logger2.Log(Record{
+		AuditType: "share_revoke",
+		Actor:     "admin",
+		Method:    "DELETE",
+		URI:       "/api/shares/abc123",
+		Status:    204,
+		ShareID:   "abc123",
+	})
+	_ = f2.Close()
+
+	info, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("audit log perm = %o, want 0600", perm)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 audit lines, got %d: %s", len(lines), string(data))
 	}
 }

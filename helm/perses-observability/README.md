@@ -50,6 +50,25 @@ helm upgrade --install observability . \
   --set observabilityUi.httpRoute.parentGateway.namespace="gateway-system"
 ```
 
+### Production Hardening Overlay (`values-prod.yaml`)
+
+`values.yaml` keeps dev/k3s-friendly defaults (`perses.config.security.cookie.secure: false`, `observabilityUi.workspaceIsolation.enabled: false`, and `10.42.0.0/16` in `observabilityUi.trustedProxyCidrs`). For production deployments, layer `values-prod.yaml` on top:
+
+```bash
+helm upgrade --install observability . \
+  --namespace observability \
+  --create-namespace \
+  -f values.yaml \
+  -f values-prod.yaml \
+  --set persesAuth.nativeAdminPassword="replace-with-strong-password" \
+  --set persesAuth.encryptionKey="replace-with-32-byte-secret-key!!"
+```
+
+`values-prod.yaml` sets:
+- `perses.config.security.cookie.secure: true`
+- `observabilityUi.workspaceIsolation.enabled: true`
+- `observabilityUi.trustedProxyCidrs: ["127.0.0.1/32", "::1/128"]` (override with your exact Gateway/Ingress pod CIDR if an in-cluster proxy forwards identity headers)
+
 ---
 
 ## Key Configuration Values

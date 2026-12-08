@@ -68,7 +68,16 @@ func main() {
 	}
 
 	trustedChecker := audit.NewTrustedProxyChecker(cfg.TrustedProxyCIDRs)
-	auditLogger := audit.NewLogger(os.Stdout, trustedChecker)
+	var auditOut io.Writer = os.Stdout
+	if cfg.AuditLogPath != "" {
+		auditFile, openErr := audit.OpenFile(cfg.AuditLogPath)
+		if openErr != nil {
+			log.Fatalf("open audit log %q: %v", cfg.AuditLogPath, openErr)
+		}
+		defer auditFile.Close()
+		auditOut = io.MultiWriter(os.Stdout, auditFile)
+	}
+	auditLogger := audit.NewLogger(auditOut, trustedChecker)
 
 	srv := server.New(server.Dependencies{
 		Config:       cfg,

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,22 @@ type Record struct {
 	XForwardedFor string  `json:"x_forwarded_for"`
 	UserAgent     string  `json:"user_agent"`
 	RequestTime   float64 `json:"request_time"`
+	ShareID       string  `json:"share_id,omitempty"`
+	Detail        string  `json:"detail,omitempty"`
+}
+
+// OpenFile opens (or creates) an append-only audit log file with 0600 permissions.
+func OpenFile(path string) (*os.File, error) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return nil, os.ErrInvalid
+	}
+	if dir := filepath.Dir(trimmed); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return nil, err
+		}
+	}
+	return os.OpenFile(trimmed, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 }
 
 // TrustedProxyChecker validates whether a request's RemoteAddr belongs to configured trusted proxy CIDRs.

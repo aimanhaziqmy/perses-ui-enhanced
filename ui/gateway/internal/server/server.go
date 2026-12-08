@@ -30,15 +30,18 @@ import (
 
 // Server wires together all BFF HTTP endpoints, proxying, audit logging, and static SPA serving.
 type Server struct {
-	cfg           *config.Config
-	watcher       *workspace.Watcher
-	persesClient  *perses.Client
-	proxyHandler  *proxy.Handler
-	shareStore    *shares.Store
-	auditLogger   *audit.Logger
-	trustedProxy  *audit.TrustedProxyChecker
-	upstreamProxy *httputil.ReverseProxy
-	handler       http.Handler
+	cfg            *config.Config
+	watcher        *workspace.Watcher
+	persesClient   *perses.Client
+	proxyHandler   *proxy.Handler
+	shareStore     *shares.Store
+	auditLogger    *audit.Logger
+	trustedProxy   *audit.TrustedProxyChecker
+	upstreamProxy  *httputil.ReverseProxy
+	allowedOrigins map[string]struct{}
+	resolveLimiter *ipRateLimiter
+	authLimiter    *ipRateLimiter
+	handler        http.Handler
 }
 
 // Dependencies holds the collaborators needed to construct a Server.
@@ -77,15 +80,25 @@ func New(deps Dependencies) *Server {
 	}
 	rp.ModifyResponse = rewritePluginManifestResponse
 
+	allowedOrigins := make(map[string]struct{}, len(deps.Config.AllowedOrigins))
+	for _, orig := range deps.Config.AllowedOrigins {
+		if norm := strings.ToLower(strings.TrimSpace(orig)); norm != "" {
+			allowedOrigins[norm] = struct{}{}
+		}
+	}
+
 	s := &Server{
-		cfg:           deps.Config,
-		watcher:       deps.Watcher,
-		persesClient:  deps.PersesClient,
-		proxyHandler:  deps.ProxyHandler,
-		shareStore:    deps.ShareStore,
-		auditLogger:   deps.AuditLogger,
-		trustedProxy:  deps.TrustedProxy,
-		upstreamProxy: rp,
+		cfg:            deps.Config,
+		watcher:        deps.Watcher,
+		persesClient:   deps.PersesClient,
+		proxyHandler:   deps.ProxyHandler,
+		shareStore:     deps.ShareStore,
+		auditLogger:    deps.AuditLogger,
+		trustedProxy:   deps.TrustedProxy,
+		upstreamProxy:  rp,
+		allowedOrigins: allowedOrigins,
+		resolveLimiter: newIPRateLimiter(deps.Config.RateLimitResolveRPS, 20),
+		authLimiter:    newIPRateLimiter(deps.Config.RateLimitAuthRPS, 20),
 	}
 
 	core := http.HandlerFunc(s.route)
@@ -154,6 +167,27 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 
 func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	rawPath := rawRequestPath(r)
+
+	if isMutatingMethod(r.Method) && (strings.HasPrefix(rawPath, "/api/") || strings.HasPrefix(rawPath, "/proxy/")) {
+		if !s.validateCSRFCandidate(r) {
+			writeJSONError(w, http.StatusForbidden, "cross-origin request forbidden")
+			return
+		}
+	}
+
+	if rawPath == "/api/public/shares/resolve" {
+		if ok, retryAfter := s.resolveLimiter.Allow(clientIPFromRequest(r, s.trustedProxy)); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
+			return
+		}
+	} else if strings.HasPrefix(rawPath, "/api/auth/") {
+		if ok, retryAfter := s.authLimiter.Allow(clientIPFromRequest(r, s.trustedProxy)); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
+			return
+		}
+	}
 
 	switch {
 	case rawPath == "/healthz":
@@ -261,10 +295,13 @@ func (s *Server) handlePublicShareResolve(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		switch {
 		case errors.Is(err, shares.ErrShareExpired):
+			s.emitShareAudit(r, "share_resolve_denied", "anonymous", http.StatusUnauthorized, "", "share token expired")
 			writeJSONError(w, http.StatusUnauthorized, "share token expired")
 		case errors.Is(err, shares.ErrShareNotFound):
+			s.emitShareAudit(r, "share_resolve_denied", "anonymous", http.StatusUnauthorized, "", "invalid share token")
 			writeJSONError(w, http.StatusUnauthorized, "invalid share token")
 		case errors.Is(err, shares.ErrInvalidShareNamespaces):
+			s.emitShareAudit(r, "share_resolve_denied", "anonymous", http.StatusForbidden, "", "share violates workspace isolation policy")
 			writeJSONError(w, http.StatusForbidden, "share violates workspace isolation policy")
 		default:
 			writeJSONError(w, http.StatusServiceUnavailable, "failed to validate share token")
@@ -272,6 +309,7 @@ func (s *Server) handlePublicShareResolve(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	s.emitShareAudit(r, "share_resolve", "share:"+rec.ID, http.StatusOK, rec.ID, "")
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, rec.ToView())
 }
@@ -377,8 +415,11 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		}
 		logoutClient := &http.Client{Timeout: 10 * time.Second}
 		if resp, doErr := logoutClient.Do(upReq); doErr == nil {
-			for _, sc := range resp.Header.Values("Set-Cookie") {
-				w.Header().Add("Set-Cookie", sc)
+			for _, ck := range resp.Cookies() {
+				if ck.Name == "jwtPayload" || ck.Name == "jwtSignature" || ck.Name == "jwtRefreshToken" {
+					continue
+				}
+				http.SetCookie(w, ck)
 			}
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
@@ -386,6 +427,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Explicitly expire Perses JWT cookies on client.
+	isSecure := isHTTPSRequest(r)
 	for _, name := range []string{"jwtPayload", "jwtSignature", "jwtRefreshToken"} {
 		http.SetCookie(w, &http.Cookie{
 			Name:     name,
@@ -393,6 +435,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 			Path:     "/",
 			MaxAge:   -1,
 			HttpOnly: name != "jwtPayload",
+			Secure:   isSecure,
 			SameSite: http.SameSiteLaxMode,
 		})
 	}
@@ -517,6 +560,7 @@ func (s *Server) handleSharesCollection(w http.ResponseWriter, r *http.Request) 
 			writeJSONError(w, http.StatusServiceUnavailable, "failed to save share")
 			return
 		}
+		s.emitShareAudit(r, "share_create", id.Username, http.StatusCreated, view.ID, "")
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"share": view,
@@ -533,11 +577,45 @@ func (s *Server) handleShareItem(w http.ResponseWriter, r *http.Request, idParam
 		writeJSONError(w, http.StatusServiceUnavailable, "public shares store not configured")
 		return
 	}
+
+	if strings.HasSuffix(idParam, "/rotate") {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		id, ok := s.requireAdmin(w, r)
+		if !ok {
+			return
+		}
+		shareID := strings.TrimSpace(strings.TrimSuffix(idParam, "/rotate"))
+		if shareID == "" || strings.Contains(shareID, "/") {
+			writeJSONError(w, http.StatusBadRequest, "invalid share id")
+			return
+		}
+		view, token, err := s.shareStore.Rotate(r.Context(), shareID)
+		if err != nil {
+			if errors.Is(err, shares.ErrShareNotFound) {
+				writeJSONError(w, http.StatusNotFound, "share not found")
+				return
+			}
+			writeJSONError(w, http.StatusServiceUnavailable, "failed to rotate share")
+			return
+		}
+		s.emitShareAudit(r, "share_rotate", id.Username, http.StatusOK, shareID, "")
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"share": view,
+			"token": token,
+		})
+		return
+	}
+
 	if r.Method != http.MethodDelete {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if _, ok := s.requireAdmin(w, r); !ok {
+	id, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 
@@ -554,6 +632,7 @@ func (s *Server) handleShareItem(w http.ResponseWriter, r *http.Request, idParam
 		writeJSONError(w, http.StatusServiceUnavailable, "failed to delete share")
 		return
 	}
+	s.emitShareAudit(r, "share_revoke", id.Username, http.StatusNoContent, shareID, "")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -629,13 +708,20 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		shareRec, err := s.shareStore.Resolve(r.Context(), shareToken)
 		if err != nil {
 			if errors.Is(err, shares.ErrInvalidShareNamespaces) {
+				s.emitShareAudit(r, "share_resolve_denied", "anonymous", http.StatusForbidden, "", "share violates workspace isolation policy")
 				writeJSONError(w, http.StatusForbidden, "share violates workspace isolation policy")
 				return
 			}
+			s.emitShareAudit(r, "share_resolve_denied", "anonymous", http.StatusUnauthorized, "", "invalid or expired share token")
 			writeJSONError(w, http.StatusUnauthorized, "invalid or expired share token")
 			return
 		}
 		audit.SetRequestActor(r, "share:"+shareRec.ID)
+
+		if !isAllowedShareProxyDatasource(rawRequestPath(r), shareRec) {
+			writeJSONError(w, http.StatusForbidden, "datasource not permitted for public share")
+			return
+		}
 
 		effectiveNS, ok := proxy.IntersectRequestedNamespaces(
 			shareRec.AllowedNamespaces,
@@ -946,4 +1032,156 @@ func rewriteManifestPublicPath(body []byte, reqPath string) ([]byte, bool) {
 		return nil, false
 	}
 	return out, true
+}
+
+func firstCommaToken(val string) string {
+	trimmed := strings.TrimSpace(val)
+	if idx := strings.IndexByte(trimmed, ','); idx >= 0 {
+		trimmed = strings.TrimSpace(trimmed[:idx])
+	}
+	return trimmed
+}
+
+func isHTTPSRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	return r.TLS != nil || strings.EqualFold(firstCommaToken(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
+func isMutatingMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) validateCSRFCandidate(r *http.Request) bool {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		return s.isAllowedOrigin(r, origin)
+	}
+	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
+		return s.isAllowedOrigin(r, referer)
+	}
+	return true
+}
+
+func (s *Server) isAllowedOrigin(r *http.Request, rawHeader string) bool {
+	u, err := url.Parse(rawHeader)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := strings.ToLower(strings.TrimSpace(u.Host))
+	if (scheme != "http" && scheme != "https") || host == "" {
+		return false
+	}
+	cand := scheme + "://" + host
+	if _, ok := s.allowedOrigins[cand]; ok {
+		return true
+	}
+
+	trusted := s.trustedProxy == nil || s.trustedProxy.IsTrusted(r.RemoteAddr)
+	reqScheme := "http"
+	if r.TLS != nil || (trusted && strings.EqualFold(firstCommaToken(r.Header.Get("X-Forwarded-Proto")), "https")) {
+		reqScheme = "https"
+	}
+	if scheme != reqScheme {
+		return false
+	}
+	if reqHost := strings.ToLower(strings.TrimSpace(r.Host)); reqHost != "" && host == reqHost {
+		return true
+	}
+	if trusted {
+		if xfHost := strings.ToLower(firstCommaToken(r.Header.Get("X-Forwarded-Host"))); xfHost != "" && host == xfHost {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) emitShareAudit(r *http.Request, auditType, actor string, status int, shareID, detail string) {
+	if s.auditLogger == nil {
+		return
+	}
+	uri := ""
+	method := ""
+	remoteAddr := ""
+	xff := ""
+	ua := ""
+	if r != nil {
+		uri = r.URL.RequestURI()
+		method = r.Method
+		remoteAddr = audit.ExtractRemoteIP(r.RemoteAddr)
+		xff = r.Header.Get("X-Forwarded-For")
+		ua = r.Header.Get("User-Agent")
+	}
+	s.auditLogger.Log(audit.Record{
+		AuditType:     auditType,
+		Actor:         actor,
+		Method:        method,
+		URI:           uri,
+		Status:        status,
+		RemoteAddr:    remoteAddr,
+		XForwardedFor: xff,
+		UserAgent:     ua,
+		ShareID:       shareID,
+		Detail:        detail,
+	})
+}
+
+func isAllowedShareProxyDatasource(rawPath string, share *shares.ShareRecord) bool {
+	if share == nil {
+		return false
+	}
+	var dsName string
+	switch {
+	case strings.HasPrefix(rawPath, "/proxy/globaldatasources/"):
+		rest := strings.TrimPrefix(rawPath, "/proxy/globaldatasources/")
+		idx := strings.IndexByte(rest, '/')
+		if idx <= 0 {
+			return false
+		}
+		dsName = rest[:idx]
+	case strings.HasPrefix(rawPath, "/proxy/projects/"):
+		rest := strings.TrimPrefix(rawPath, "/proxy/projects/")
+		projEnd := strings.IndexByte(rest, '/')
+		if projEnd <= 0 {
+			return false
+		}
+		proj := rest[:projEnd]
+		if decoded, err := url.PathUnescape(proj); err == nil {
+			proj = decoded
+		}
+		if proj != share.Project {
+			return false
+		}
+		afterProj := rest[projEnd+1:]
+		if !strings.HasPrefix(afterProj, "datasources/") {
+			return false
+		}
+		afterDS := strings.TrimPrefix(afterProj, "datasources/")
+		dsEnd := strings.IndexByte(afterDS, '/')
+		if dsEnd <= 0 {
+			return false
+		}
+		dsName = afterDS[:dsEnd]
+	default:
+		return false
+	}
+
+	if decoded, err := url.PathUnescape(dsName); err == nil {
+		dsName = decoded
+	}
+	if len(share.AllowedDatasources) == 0 {
+		return true
+	}
+	for _, allowed := range share.AllowedDatasources {
+		if allowed == dsName {
+			return true
+		}
+	}
+	return false
 }

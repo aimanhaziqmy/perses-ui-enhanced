@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"net/url"
 	"os"
@@ -19,6 +20,7 @@ const (
 	DefaultWorkspaceAPIPath      = "/api/v1/namespaces"
 	DefaultWorkspaceSyncInterval = 30 * time.Second
 	DefaultSharesSecretName      = "perses-ui-public-shares"
+	DefaultRateLimitRPS          = 10.0
 	defaultK8sNamespaceFile      = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 )
 
@@ -44,6 +46,11 @@ type Config struct {
 	OIDCEndSessionURL         string
 	OIDCClientID              string
 	OIDCPostLogoutRedirectURI string
+
+	AllowedOrigins      []string
+	RateLimitResolveRPS float64
+	RateLimitAuthRPS    float64
+	AuditLogPath        string
 }
 
 // Load reads configuration from process environment variables.
@@ -116,6 +123,20 @@ func LoadFromLookup(lookup func(string) (string, bool), k8sNamespaceFile string)
 		}
 	}
 
+	allowedOrigins, err := ParseOrigins(getEnv("ALLOWED_ORIGINS", ""))
+	if err != nil {
+		return nil, fmt.Errorf("invalid ALLOWED_ORIGINS: %w", err)
+	}
+
+	resolveRPS, err := parseNonNegFloat(lookup, "RATE_LIMIT_RESOLVE_RPS", DefaultRateLimitRPS)
+	if err != nil {
+		return nil, err
+	}
+	authRPS, err := parseNonNegFloat(lookup, "RATE_LIMIT_AUTH_RPS", DefaultRateLimitRPS)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
 		ListenAddr:                getEnv("LISTEN_ADDR", DefaultListenAddr),
 		StaticDir:                 getEnv("STATIC_DIR", DefaultStaticDir),
@@ -132,6 +153,10 @@ func LoadFromLookup(lookup func(string) (string, bool), k8sNamespaceFile string)
 		OIDCEndSessionURL:         getEnv("OIDC_END_SESSION_URL", ""),
 		OIDCClientID:              getEnv("OIDC_CLIENT_ID", ""),
 		OIDCPostLogoutRedirectURI: getEnv("OIDC_POST_LOGOUT_REDIRECT_URI", ""),
+		AllowedOrigins:            allowedOrigins,
+		RateLimitResolveRPS:       resolveRPS,
+		RateLimitAuthRPS:          authRPS,
+		AuditLogPath:              getEnv("AUDIT_LOG_PATH", ""),
 	}, nil
 }
 
@@ -181,4 +206,46 @@ func ParseCIDRs(csv string) ([]netip.Prefix, error) {
 		prefixes = append(prefixes, netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen()))
 	}
 	return prefixes, nil
+}
+
+// ParseOrigins parses a comma-separated list of allowed origins (scheme://host[:port]).
+func ParseOrigins(csv string) ([]string, error) {
+	if strings.TrimSpace(csv) == "" {
+		return nil, nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	for _, part := range strings.Split(csv, ",") {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			continue
+		}
+		u, err := url.Parse(item)
+		if err != nil {
+			return nil, fmt.Errorf("parse origin %q: %w", item, err)
+		}
+		scheme := strings.ToLower(u.Scheme)
+		host := strings.ToLower(u.Host)
+		if (scheme != "http" && scheme != "https") || host == "" {
+			return nil, fmt.Errorf("origin %q must have http/https scheme and host", item)
+		}
+		norm := scheme + "://" + host
+		if _, dup := seen[norm]; !dup {
+			seen[norm] = struct{}{}
+			out = append(out, norm)
+		}
+	}
+	return out, nil
+}
+
+func parseNonNegFloat(lookup func(string) (string, bool), key string, fallback float64) (float64, error) {
+	raw, ok := lookup(key)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return fallback, nil
+	}
+	v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, fmt.Errorf("invalid %s %q: must be non-negative number", key, raw)
+	}
+	return v, nil
 }

@@ -183,6 +183,9 @@ export async function persesFetchFn(input: RequestInfo | URL, init?: RequestInit
 
 export async function throwForBadResponse(res: Response, url: string): Promise<never> {
   if (res.status === 401) {
+    if (activePublicShareToken || url.includes('/api/public/shares/resolve')) {
+      throw new UnauthorizedError('This public share link has expired, been revoked, or is invalid.');
+    }
     throw new UnauthorizedError('Perses session expired or unauthenticated');
   }
   const body = await res.text();
