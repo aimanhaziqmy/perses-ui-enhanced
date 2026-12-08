@@ -1532,14 +1532,34 @@ test.describe('Phase 4 UI Consistency, Accessibility & Theme Guardrails', () => 
       expect(toolbarBox, `${label}: toolbar boundingBox`).not.toBeNull();
 
       const rowPadding = await toolbar.evaluate((el) => {
+        const cardRect = el.getBoundingClientRect();
         const rows = el.querySelectorAll(':scope > .MuiBox-root');
         const first = rows[0] ? getComputedStyle(rows[0]) : null;
         const last = rows[rows.length - 1] ? getComputedStyle(rows[rows.length - 1]) : null;
+        const row0Rect = rows[0] ? rows[0].getBoundingClientRect() : null;
+        const row1Rect = rows[rows.length - 1] ? rows[rows.length - 1].getBoundingClientRect() : null;
+        const row0Controls = rows[0]
+          ? Array.from(rows[0].querySelectorAll('button, input, [role="combobox"], .MuiTypography-root'))
+              .map((n) => n.getBoundingClientRect())
+              .filter((r) => r.width > 0 && r.height > 0)
+          : [];
+        const row1Controls = rows[rows.length - 1]
+          ? Array.from(rows[rows.length - 1].querySelectorAll('button, input, [role="combobox"]'))
+              .map((n) => n.getBoundingClientRect())
+              .filter((r) => r.width > 0 && r.height > 0)
+          : [];
+        const minRow0Top = row0Controls.length ? Math.min(...row0Controls.map((r) => r.top)) : null;
+        const maxRow1Bottom = row1Controls.length ? Math.max(...row1Controls.map((r) => r.bottom)) : null;
         return {
           firstPl: first ? parseFloat(first.paddingLeft) : 0,
           firstPr: first ? parseFloat(first.paddingRight) : 0,
+          firstPt: first ? parseFloat(first.paddingTop) : 0,
           lastPl: last ? parseFloat(last.paddingLeft) : 0,
           lastPr: last ? parseFloat(last.paddingRight) : 0,
+          lastPb: last ? parseFloat(last.paddingBottom) : 0,
+          debug: `card=${Math.round(cardRect.top)}..${Math.round(cardRect.bottom)} r0=${row0Rect ? `${Math.round(row0Rect.top)}..${Math.round(row0Rect.bottom)}` : 'null'} r1=${row1Rect ? `${Math.round(row1Rect.top)}..${Math.round(row1Rect.bottom)}` : 'null'}`,
+          visualTopGap: minRow0Top !== null ? Math.round(minRow0Top - cardRect.top) : -1,
+          visualBottomGap: maxRow1Bottom !== null ? Math.round(cardRect.bottom - maxRow1Bottom) : -1,
           scrollWidth: document.documentElement.scrollWidth,
           clientWidth: document.documentElement.clientWidth,
         };
@@ -1549,6 +1569,12 @@ test.describe('Phase 4 UI Consistency, Accessibility & Theme Guardrails', () => 
       expect(rowPadding.firstPr, `${label}: row 1 paddingRight >= 20`).toBeGreaterThanOrEqual(20);
       expect(rowPadding.lastPl, `${label}: row 2 paddingLeft >= 20`).toBeGreaterThanOrEqual(20);
       expect(rowPadding.lastPr, `${label}: row 2 paddingRight >= 20`).toBeGreaterThanOrEqual(20);
+      if (rowPadding.visualTopGap >= 0 && rowPadding.visualBottomGap >= 0) {
+        expect(
+          Math.abs(rowPadding.visualTopGap - rowPadding.visualBottomGap),
+          `${label}: top visual gap (${rowPadding.visualTopGap}px, pt=${rowPadding.firstPt}) should match bottom visual gap (${rowPadding.visualBottomGap}px, pb=${rowPadding.lastPb}) [${rowPadding.debug}]`,
+        ).toBeLessThanOrEqual(2);
+      }
       expect(rowPadding.scrollWidth, `${label}: no horizontal page overflow`).toBeLessThanOrEqual(
         rowPadding.clientWidth,
       );

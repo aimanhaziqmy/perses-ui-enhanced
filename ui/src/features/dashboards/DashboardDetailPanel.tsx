@@ -158,6 +158,7 @@ export function DashboardDetailPanel({
             ...(!isEmbed
               ? {
                   '& [data-testid="dashboard-toolbar"]': {
+                    flexShrink: 0,
                     backgroundColor: theme.palette.surface.bgSurface,
                     border: `1px solid ${theme.palette.surface.borderSubtle}`,
                     borderRadius: 1,
