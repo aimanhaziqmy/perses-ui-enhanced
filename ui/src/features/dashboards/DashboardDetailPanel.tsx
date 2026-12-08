@@ -168,7 +168,8 @@ export function DashboardDetailPanel({
                   },
                   '& [data-testid="dashboard-toolbar"] > .MuiBox-root:first-of-type': {
                     px: 2.5,
-                    py: 1.5,
+                    pt: 2,
+                    pb: 0.75,
                     alignItems: 'center',
                     flexWrap: 'wrap',
                     rowGap: 1.25,
@@ -194,8 +195,8 @@ export function DashboardDetailPanel({
                   },
                   '& [data-testid="dashboard-toolbar"] > .MuiBox-root:last-of-type': {
                     px: 2.5,
-                    pt: 1.25,
-                    pb: 1.75,
+                    pt: 0.5,
+                    pb: 2,
                     alignItems: 'center',
                     flexWrap: 'wrap',
                     gap: 1.5,
