@@ -11,6 +11,7 @@ import {
   FormControl,
   FormControlLabel,
   InputLabel,
+  ListItemText,
   MenuItem,
   Select,
   Stack,
@@ -111,14 +112,137 @@ export interface DashboardDialogsProps {
   isSiteAdmin: boolean;
   workspaceIsolationEnabled: boolean;
   availableNamespaces: string[];
-  shareNamespaceScope: string;
-  onChangeShareNamespaceScope: (val: string) => void;
+  shareNamespaceScope: string[];
+  onChangeShareNamespaceScope: (val: string[]) => void;
   activePublicShare: PublicShareEntry | undefined;
   createdShareToken: string | null;
   shareSaving: boolean;
   shareError: string | null;
   onPublishPublicShare: () => void;
   onRevokePublicShare: () => void;
+}
+
+const SELECT_ALL_NAMESPACES_VALUE = '__select_all__';
+
+export function parseShareNamespaceInput(text: string): string[] {
+  return Array.from(
+    new Set(
+      text
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
+export interface ShareNamespaceScopeFieldProps {
+  availableNamespaces: string[];
+  shareNamespaceScope: string[];
+  onChangeShareNamespaceScope: (val: string[]) => void;
+  shareSaving: boolean;
+  workspaceIsolationEnabled: boolean;
+  shareTargetKey: string;
+}
+
+export function ShareNamespaceScopeField({
+  availableNamespaces,
+  shareNamespaceScope,
+  onChangeShareNamespaceScope,
+  shareSaving,
+  workspaceIsolationEnabled,
+  shareTargetKey,
+}: ShareNamespaceScopeFieldProps) {
+  const [namespaceInputText, setNamespaceInputText] = React.useState(() => shareNamespaceScope.join(', '));
+
+  React.useEffect(() => {
+    if (!shareTargetKey) {
+      setNamespaceInputText('');
+      return;
+    }
+    setNamespaceInputText((prev) => {
+      const parsedPrev = parseShareNamespaceInput(prev);
+      if (
+        parsedPrev.length === shareNamespaceScope.length &&
+        parsedPrev.every((item, idx) => item === shareNamespaceScope[idx])
+      ) {
+        return prev;
+      }
+      return shareNamespaceScope.join(', ');
+    });
+  }, [shareTargetKey, shareNamespaceScope]);
+
+  if (availableNamespaces.length === 0) {
+    const parsedInput = parseShareNamespaceInput(namespaceInputText);
+    const hasInvalidInput = parsedInput.some((ns) => ns.includes('*') || ns === '__no_workspace__');
+    return (
+      <TextField
+        label="Tenant Namespace Scope"
+        size="small"
+        fullWidth
+        placeholder="e.g. payments-prod, observability"
+        value={namespaceInputText}
+        error={hasInvalidInput}
+        onChange={(e) => {
+          const nextText = e.target.value;
+          setNamespaceInputText(nextText);
+          onChangeShareNamespaceScope(parseShareNamespaceInput(nextText));
+        }}
+        disabled={shareSaving}
+        helperText={
+          hasInvalidInput
+            ? 'Wildcard * is not allowed for public shares. Enter explicit comma-separated namespaces.'
+            : workspaceIsolationEnabled
+              ? 'Enter one or more comma-separated namespaces (e.g. payments-prod, observability). Wildcard * is disabled.'
+              : 'No Kubernetes namespaces discovered. Enter one or more comma-separated explicit namespaces (wildcard * is not supported).'
+        }
+      />
+    );
+  }
+
+  const selectedSet = new Set(shareNamespaceScope);
+  const selectedAvailableCount = availableNamespaces.filter((ns) => selectedSet.has(ns)).length;
+  const allSelected = availableNamespaces.length > 0 && selectedAvailableCount === availableNamespaces.length;
+  const someSelected = selectedAvailableCount > 0 && !allSelected;
+
+  return (
+    <FormControl size="small" fullWidth>
+      <InputLabel id="share-ns-scope-label">Tenant Namespace Scope</InputLabel>
+      <Select
+        multiple
+        labelId="share-ns-scope-label"
+        label="Tenant Namespace Scope"
+        value={shareNamespaceScope}
+        renderValue={(selected) => {
+          if (selected.length === 0) return '';
+          if (allSelected && selected.length === availableNamespaces.length) {
+            return `All available namespaces (${availableNamespaces.length})`;
+          }
+          return selected.join(', ');
+        }}
+        onChange={(e) => {
+          const rawValue = e.target.value;
+          const next = typeof rawValue === 'string' ? rawValue.split(',') : rawValue;
+          if (next.includes(SELECT_ALL_NAMESPACES_VALUE)) {
+            onChangeShareNamespaceScope(allSelected ? [] : [...availableNamespaces]);
+            return;
+          }
+          onChangeShareNamespaceScope(next);
+        }}
+        disabled={shareSaving}
+      >
+        <MenuItem value={SELECT_ALL_NAMESPACES_VALUE}>
+          <Checkbox size="small" checked={allSelected} indeterminate={someSelected} />
+          <ListItemText primary="Select all" />
+        </MenuItem>
+        {availableNamespaces.map((ns) => (
+          <MenuItem key={ns} value={ns}>
+            <Checkbox size="small" checked={selectedSet.has(ns)} />
+            <ListItemText primary={ns} />
+          </MenuItem>
+        ))}
+      </Select>
+    </FormControl>
+  );
 }
 
 export function DashboardDialogs({
@@ -205,6 +329,7 @@ export function DashboardDialogs({
   onRevokePublicShare,
 }: DashboardDialogsProps) {
   const muiTheme = useTheme();
+  const shareTargetKey = shareTarget ? `${shareTarget.project}/${shareTarget.dashboard.metadata.name}` : '';
 
   return (
     <>
@@ -651,39 +776,14 @@ export function DashboardDialogs({
                       </Alert>
                     )}
                     {shareError && <Alert severity="error">{shareError}</Alert>}
-                    {availableNamespaces.length === 0 ? (
-                      <TextField
-                        label="Tenant Namespace Scope"
-                        size="small"
-                        fullWidth
-                        placeholder="e.g. payments-prod"
-                        value={shareNamespaceScope}
-                        onChange={(e) => onChangeShareNamespaceScope(e.target.value)}
-                        disabled={shareSaving}
-                        helperText={
-                          workspaceIsolationEnabled
-                            ? 'Workspace isolation requires an explicit namespace (wildcard * is disabled).'
-                            : 'No Kubernetes namespaces discovered. Enter an explicit namespace (wildcard * is not supported for public shares).'
-                        }
-                      />
-                    ) : (
-                      <FormControl size="small" fullWidth>
-                        <InputLabel id="share-ns-scope-label">Tenant Namespace Scope</InputLabel>
-                        <Select
-                          labelId="share-ns-scope-label"
-                          label="Tenant Namespace Scope"
-                          value={shareNamespaceScope}
-                          onChange={(e) => onChangeShareNamespaceScope(e.target.value)}
-                          disabled={shareSaving}
-                        >
-                          {availableNamespaces.map((ns) => (
-                            <MenuItem key={ns} value={ns}>
-                              {ns}
-                            </MenuItem>
-                          ))}
-                        </Select>
-                      </FormControl>
-                    )}
+                    <ShareNamespaceScopeField
+                      availableNamespaces={availableNamespaces}
+                      shareNamespaceScope={shareNamespaceScope}
+                      onChangeShareNamespaceScope={onChangeShareNamespaceScope}
+                      shareSaving={shareSaving}
+                      workspaceIsolationEnabled={workspaceIsolationEnabled}
+                      shareTargetKey={shareTargetKey}
+                    />
                     <Stack direction="row" spacing={1} alignItems="center">
                       <Button
                         variant="contained"
