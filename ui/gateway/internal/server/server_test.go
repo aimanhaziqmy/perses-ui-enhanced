@@ -41,6 +41,8 @@ type mockPersesFixture struct {
 	lastProxyPath atomic.Value
 	lastProxyQ    atomic.Value
 	authEnabled   atomic.Bool
+	roleViewsJSON atomic.Value
+	bindingsJSON  atomic.Value
 }
 
 func newMockPersesUpstream(t *testing.T) *mockPersesFixture {
@@ -94,12 +96,16 @@ func newMockPersesUpstream(t *testing.T) *mockPersesFixture {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
+			val := `{"roles":{"admin":["dashboards","metrics","logs","traces","alerts","events","hosts","datasources","users","roles","settings","about"],"editor":["dashboards","metrics","logs","traces","about"],"viewer":["dashboards","logs"]}}`
+			if custom, ok := f.roleViewsJSON.Load().(string); ok && custom != "" {
+				val = custom
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"kind": "GlobalVariable",
 				"spec": map[string]any{
 					"kind": "TextVariable",
 					"spec": map[string]any{
-						"value": `{"roles":{"admin":["dashboards","metrics","logs","traces","alerts","events","hosts","datasources","users","roles","settings","about"],"editor":["dashboards","metrics","logs","traces","about"],"viewer":["dashboards","logs"]}}`,
+						"value": val,
 					},
 				},
 			})
@@ -107,6 +113,11 @@ func newMockPersesUpstream(t *testing.T) *mockPersesFixture {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/globalrolebindings":
 			if r.Header.Get("Authorization") != "Bearer sa-bearer-token" {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if custom, ok := f.bindingsJSON.Load().(string); ok && custom != "" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, custom)
 				return
 			}
 			_ = json.NewEncoder(w).Encode([]map[string]any{
@@ -179,6 +190,26 @@ func newMockPersesUpstream(t *testing.T) *mockPersesFixture {
 
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/users":
 			_ = json.NewEncoder(w).Encode([]map[string]any{})
+
+		case r.URL.Path == "/proxy/globaldatasources/tempo/api/traces/abc123":
+			f.lastProxyPath.Store(r.URL.Path)
+			f.lastProxyQ.Store(r.URL.RawQuery)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{
+						"traceID": "abc123",
+						"spans":   []map[string]any{{"traceID": "abc123", "spanID": "s1", "processID": "p1"}},
+						"processes": map[string]any{
+							"p1": map[string]any{
+								"serviceName": "orders-api",
+								"tags": []map[string]any{
+									{"key": "k8s.namespace.name", "type": "string", "value": "orders-prod"},
+								},
+							},
+						},
+					},
+				},
+			})
 
 		case strings.HasPrefix(r.URL.Path, "/proxy/"):
 			f.lastProxyPath.Store(r.URL.Path)
@@ -1036,4 +1067,173 @@ func TestPluginManifestPassthroughAndEdgeCases(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("GET /plugins/Missing/mf-manifest.json status = %d, want 404", rec.Code)
 	}
+}
+
+func TestProxyAllowedViewsEnforcement(t *testing.T) {
+	const (
+		metricsPath       = "/proxy/globaldatasources/vm/api/v1/query?query=up"
+		metricsRulesPath  = "/proxy/globaldatasources/vm/api/v1/rules"
+		metricsAlertsPath = "/proxy/globaldatasources/vm/api/v1/alerts"
+		logsPath          = "/proxy/globaldatasources/vl/select/logsql/query?query=*"
+		logsTailPath      = "/proxy/globaldatasources/vl/select/logsql/tail?query=*"
+		traceSearchPath   = "/proxy/globaldatasources/tempo/api/traces"
+		traceByIDPath     = "/proxy/globaldatasources/tempo/api/traces/abc123"
+		traceServicesPath = "/proxy/globaldatasources/tempo/api/services"
+		traceOpsPath      = "/proxy/globaldatasources/tempo/api/services/api/operations"
+		unknownProxyPath  = "/proxy/globaldatasources/vm/api/v1/admin/tsdb/delete_series"
+	)
+
+	assertForbiddenView := func(t *testing.T, rec *httptest.ResponseRecorder, path string) {
+		t.Helper()
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s status = %d, want 403 (body=%s)", path, rec.Code, rec.Body.String())
+		}
+		var payload map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("%s invalid JSON error body %q: %v", path, rec.Body.String(), err)
+		}
+		if payload["error"] != "Forbidden: view access denied" {
+			t.Fatalf("%s error = %q, want %q", path, payload["error"], "Forbidden: view access denied")
+		}
+	}
+
+	assertAllowed := func(t *testing.T, rec *httptest.ResponseRecorder, path string) {
+		t.Helper()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200 (body=%s)", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	cases := []struct {
+		name      string
+		isolation bool
+		roleViews string
+		allowed   []string
+		denied    []string
+	}{
+		{
+			name:      "viewer with only dashboards",
+			isolation: true,
+			roleViews: `{"roles":{"viewer":["dashboards"]}}`,
+			allowed:   []string{metricsPath},
+			denied:    []string{logsPath, logsTailPath, traceSearchPath, traceByIDPath, traceServicesPath, traceOpsPath, metricsRulesPath, metricsAlertsPath, unknownProxyPath},
+		},
+		{
+			name:      "viewer with only events can query logs",
+			isolation: true,
+			roleViews: `{"roles":{"viewer":["events"]}}`,
+			allowed:   []string{logsPath, logsTailPath},
+			denied:    []string{metricsPath, metricsRulesPath, metricsAlertsPath, traceSearchPath, unknownProxyPath},
+		},
+		{
+			name:      "viewer with only hosts can query metrics",
+			isolation: true,
+			roleViews: `{"roles":{"viewer":["hosts"]}}`,
+			allowed:   []string{metricsPath},
+			denied:    []string{metricsRulesPath, metricsAlertsPath, logsPath, traceSearchPath},
+		},
+		{
+			name:      "viewer with only alerts can query rules alerts and metrics",
+			isolation: true,
+			roleViews: `{"roles":{"viewer":["alerts"]}}`,
+			allowed:   []string{metricsRulesPath, metricsAlertsPath, metricsPath},
+			denied:    []string{logsPath, logsTailPath, traceSearchPath},
+		},
+		{
+			name:      "viewer with only traces can query trace endpoints",
+			isolation: true,
+			roleViews: `{"roles":{"viewer":["traces"]}}`,
+			allowed:   []string{traceSearchPath, traceByIDPath, traceServicesPath, traceOpsPath},
+			denied:    []string{metricsPath, metricsRulesPath, metricsAlertsPath, logsPath, logsTailPath},
+		},
+		{
+			name:      "viewer with empty views is denied all proxy endpoints",
+			isolation: true,
+			roleViews: `{"roles":{"viewer":[]}}`,
+			allowed:   nil,
+			denied:    []string{metricsPath, metricsRulesPath, metricsAlertsPath, logsPath, logsTailPath, traceSearchPath, unknownProxyPath},
+		},
+		{
+			name:      "isolation disabled still enforces AllowedViews for non-admin",
+			isolation: false,
+			roleViews: `{"roles":{"viewer":["dashboards"]}}`,
+			allowed:   []string{metricsPath},
+			denied:    []string{logsPath, traceSearchPath, metricsAlertsPath, unknownProxyPath},
+		},
+	}
+
+	bobAuth := "Bearer " + makeJWT(map[string]any{"usr": "bob"})
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, mock, _, _ := setupTestServer(t, tc.isolation, true)
+			mock.roleViewsJSON.Store(tc.roleViews)
+
+			for _, p := range tc.allowed {
+				req := httptest.NewRequest(http.MethodGet, p, nil)
+				req.Header.Set("Authorization", bobAuth)
+				rec := httptest.NewRecorder()
+				srv.ServeHTTP(rec, req)
+				assertAllowed(t, rec, p)
+			}
+
+			for _, p := range tc.denied {
+				req := httptest.NewRequest(http.MethodGet, p, nil)
+				req.Header.Set("Authorization", bobAuth)
+				rec := httptest.NewRecorder()
+				srv.ServeHTTP(rec, req)
+				assertForbiddenView(t, rec, p)
+			}
+		})
+	}
+
+	t.Run("site admin bypasses AllowedViews", func(t *testing.T) {
+		srv, mock, _, _ := setupTestServer(t, true, true)
+		mock.roleViewsJSON.Store(`{"roles":{"admin":["settings"],"viewer":[]}}`)
+		adminAuth := "Bearer " + makeJWT(map[string]any{"usr": "admin"})
+
+		for _, p := range []string{metricsPath, metricsRulesPath, metricsAlertsPath, logsPath, logsTailPath, traceSearchPath, traceByIDPath, traceServicesPath, traceOpsPath} {
+			req := httptest.NewRequest(http.MethodGet, p, nil)
+			req.Header.Set("Authorization", adminAuth)
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+			assertAllowed(t, rec, p)
+		}
+	})
+
+	t.Run("valid public share bypasses AllowedViews while keeping namespace checks", func(t *testing.T) {
+		srv, mock, _, _ := setupTestServer(t, true, true)
+		mock.roleViewsJSON.Store(`{"roles":{"viewer":[]}}`)
+		adminAuth := "Bearer " + makeJWT(map[string]any{"usr": "admin"})
+
+		createReq := httptest.NewRequest(http.MethodPost, "/api/shares", strings.NewReader(`{"project":"obs","dashboard":"overview","allowedNamespaces":["payments-prod"]}`))
+		createReq.Header.Set("Authorization", adminAuth)
+		createRec := httptest.NewRecorder()
+		srv.ServeHTTP(createRec, createReq)
+		if createRec.Code != http.StatusCreated {
+			t.Fatalf("create share = %d (%s)", createRec.Code, createRec.Body.String())
+		}
+		var createResp struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+
+		for _, p := range []string{metricsPath, logsPath, traceSearchPath} {
+			req := httptest.NewRequest(http.MethodGet, p, nil)
+			req.Header.Set("X-Perses-Share-Token", createResp.Token)
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+			assertAllowed(t, rec, p)
+		}
+
+		// Share namespace check still enforced
+		req := httptest.NewRequest(http.MethodGet, metricsPath, nil)
+		req.Header.Set("X-Perses-Share-Token", createResp.Token)
+		req.Header.Set("X-Perses-Workspace-Namespace", "orders-prod")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("share outside namespace = %d, want 403", rec.Code)
+		}
+	})
 }

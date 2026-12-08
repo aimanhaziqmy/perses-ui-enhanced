@@ -14,7 +14,7 @@ This guide is for human engineers and AI agents modifying the **React + TypeScri
 ├── template/
 │   └── docker/                 # Standalone Docker Compose template (Perses + UI + bootstrap.sh)
 ├── ui/
-│   ├── Dockerfile              # Multi-stage Node 24 + Go 1.24.4 -> Alpine 3.21 unprivileged BFF image
+│   ├── Dockerfile              # Multi-stage Node 24 + Go 1.27.4 -> Alpine 3.21 unprivileged BFF image
 │   ├── .dockerignore           # Excludes node_modules and dist from Docker build context
 │   ├── gateway/                # Go BFF gateway (module observability/bff)
 │   │   ├── cmd/bff/            # BFF entrypoint

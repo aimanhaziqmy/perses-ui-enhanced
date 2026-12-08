@@ -83,7 +83,7 @@ flowchart LR
 │   │   ├── features/           # Isolated feature modules (auth, dashboards, logs, metrics, traces, alerts, hosts, datasources, users, roles, site-settings, workspace)
 │   │   ├── lib/                # API clients, queryKeys, RBAC, workspace scoping, virtual windowing, unit formatting, export
 │   │   └── theme/              # Light/Dark MUI & ECharts theme tokens
-│   └── Dockerfile              # Multi-stage Node 24 + Go 1.24.4 -> Alpine 3.21 unprivileged BFF image (no .js.map shipped)
+│   └── Dockerfile              # Multi-stage Node 24 + Go 1.27.4 -> Alpine 3.21 unprivileged BFF image (no .js.map shipped)
 ├── LICENSE
 ├── NOTICE
 └── README.md

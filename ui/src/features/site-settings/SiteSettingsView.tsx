@@ -22,17 +22,19 @@ import { DEFAULT_ROLE_VIEW_PERMISSIONS } from '@/lib/api/viewPermissions';
 import { PersesLogoMark } from '@/components/ui/BrandIcons';
 import { CollapsibleSidebarCard } from '@/components/ui/CollapsibleSidebarCard';
 import { ExplorerDefaultsCard } from './ExplorerDefaultsCard';
+import { PublicSharesTab } from './PublicSharesTab';
 import { QueryActivityTab } from './QueryActivityTab';
 import { RoleViewPermissionsCard } from './RoleViewPermissionsCard';
 import { SsoSettingsCard } from './SsoSettingsCard';
 
-type SettingsSectionId = 'branding' | 'sso' | 'permissions' | 'defaults' | 'query-activity';
+type SettingsSectionId = 'branding' | 'sso' | 'permissions' | 'defaults' | 'public-shares' | 'query-activity';
 
 const SETTINGS_SECTIONS: Array<{ id: SettingsSectionId; label: string }> = [
   { id: 'branding', label: 'Site Branding & Customization' },
   { id: 'sso', label: 'SSO & Identity Providers' },
   { id: 'permissions', label: 'Role & View Permissions' },
   { id: 'defaults', label: 'Defaults & Preferences' },
+  { id: 'public-shares', label: 'Public Shares' },
   { id: 'query-activity', label: 'Query Activity' },
 ];
 
@@ -327,6 +329,8 @@ export function SiteSettingsView({
         )}
 
         {activeSection === 'defaults' && <ExplorerDefaultsCard canEdit={canEdit} />}
+
+        {activeSection === 'public-shares' && <PublicSharesTab canEdit={canEdit} />}
 
         {activeSection === 'query-activity' && <QueryActivityTab />}
       </Box>

@@ -666,6 +666,11 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	audit.SetRequestActor(r, id.Username)
 
+	if !id.IsSiteAdmin && !hasAllowedViewForProxyPath(id.AllowedViews, rawRequestPath(r)) {
+		writeJSONError(w, http.StatusForbidden, "Forbidden: view access denied")
+		return
+	}
+
 	if !s.cfg.WorkspaceIsolationEnabled || id.IsSiteAdmin {
 		s.proxyHandler.ServeUnscoped(w, r)
 		return
@@ -687,6 +692,36 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.proxyHandler.ServeScoped(w, r, effectiveNS, false)
+}
+
+func hasAllowedViewForProxyPath(allowedViews []string, rawPath string) bool {
+	kind, _, ok := proxy.ClassifyTenantProxyPath(rawPath)
+	if !ok {
+		return false
+	}
+	switch kind {
+	case proxy.KindLogs, proxy.KindLogsTail:
+		return hasAnyAllowedView(allowedViews, "logs", "events")
+	case proxy.KindTraceSearch, proxy.KindTraceByID, proxy.KindTraceServices, proxy.KindTraceOperations:
+		return hasAnyAllowedView(allowedViews, "traces")
+	case proxy.KindMetricsRules, proxy.KindMetricsAlerts:
+		return hasAnyAllowedView(allowedViews, "alerts")
+	case proxy.KindMetrics:
+		return hasAnyAllowedView(allowedViews, "metrics", "dashboards", "alerts", "hosts")
+	default:
+		return false
+	}
+}
+
+func hasAnyAllowedView(allowedViews []string, required ...string) bool {
+	for _, v := range allowedViews {
+		for _, req := range required {
+			if v == req {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Server) handleStaticSPA(w http.ResponseWriter, r *http.Request) {
