@@ -1506,7 +1506,7 @@ test.describe('Phase 4 UI Consistency, Accessibility & Theme Guardrails', () => 
       34,
       'Dashboard Fullscreen multi-select ListVariable input',
     );
-    await expectHeight(
+      await expectHeight(
       dashToolbar
         .getByTestId('variable-list')
         .locator('.MuiIconButton-root:not(.MuiAutocomplete-popupIndicator):not(.MuiAutocomplete-clearIndicator)')
@@ -1514,6 +1514,8 @@ test.describe('Phase 4 UI Consistency, Accessibility & Theme Guardrails', () => 
       34,
       'Dashboard Fullscreen Pin IconButton',
     );
+    await dashToolbar.getByRole('button', { name: 'Exit Fullscreen (Esc)' }).click();
+    await expect(dashToolbar.getByRole('button', { name: 'Fullscreen' })).toBeVisible();
 
     // Embed mode remains minimal without Card framing
     await page.goto('/embed/projects/observability/dashboards/cluster-overview', { waitUntil: 'domcontentloaded' });
@@ -1521,5 +1523,292 @@ test.describe('Phase 4 UI Consistency, Accessibility & Theme Guardrails', () => 
     await expect(embedToolbar).toBeVisible();
     await expect(embedToolbar).toHaveCSS('border-top-width', '0px');
     await expect(embedToolbar).toHaveCSS('border-radius', '0px');
+
+    // 8. Responsive DashboardDetailPanel padding, Fullscreen viewport inset, and zero horizontal clipping
+    const assertToolbarLayout = async (label: string, expectFullscreenInset = false) => {
+      const toolbar = page.getByTestId('dashboard-toolbar');
+      await expect(toolbar, `${label}: toolbar visible`).toBeVisible();
+      const toolbarBox = await toolbar.boundingBox();
+      expect(toolbarBox, `${label}: toolbar boundingBox`).not.toBeNull();
+
+      const rowPadding = await toolbar.evaluate((el) => {
+        const rows = el.querySelectorAll(':scope > .MuiBox-root');
+        const first = rows[0] ? getComputedStyle(rows[0]) : null;
+        const last = rows[rows.length - 1] ? getComputedStyle(rows[rows.length - 1]) : null;
+        return {
+          firstPl: first ? parseFloat(first.paddingLeft) : 0,
+          firstPr: first ? parseFloat(first.paddingRight) : 0,
+          lastPl: last ? parseFloat(last.paddingLeft) : 0,
+          lastPr: last ? parseFloat(last.paddingRight) : 0,
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+        };
+      });
+
+      expect(rowPadding.firstPl, `${label}: row 1 paddingLeft >= 20`).toBeGreaterThanOrEqual(20);
+      expect(rowPadding.firstPr, `${label}: row 1 paddingRight >= 20`).toBeGreaterThanOrEqual(20);
+      expect(rowPadding.lastPl, `${label}: row 2 paddingLeft >= 20`).toBeGreaterThanOrEqual(20);
+      expect(rowPadding.lastPr, `${label}: row 2 paddingRight >= 20`).toBeGreaterThanOrEqual(20);
+      expect(rowPadding.scrollWidth, `${label}: no horizontal page overflow`).toBeLessThanOrEqual(
+        rowPadding.clientWidth,
+      );
+
+      if (expectFullscreenInset) {
+        const viewport = page.viewportSize()!;
+        expect(toolbarBox!.x, `${label}: fullscreen left inset >= 12`).toBeGreaterThanOrEqual(12);
+        expect(toolbarBox!.y, `${label}: fullscreen top inset >= 12`).toBeGreaterThanOrEqual(12);
+        expect(
+          viewport.width - (toolbarBox!.x + toolbarBox!.width),
+          `${label}: fullscreen right inset >= 12`,
+        ).toBeGreaterThanOrEqual(12);
+      }
+
+      const controls = toolbar.locator('button:visible, input:visible');
+      const count = await controls.count();
+      expect(count, `${label}: visible toolbar controls`).toBeGreaterThan(0);
+      for (let i = 0; i < count; i += 1) {
+        const ctrl = controls.nth(i);
+        const ctrlBox = await ctrl.boundingBox();
+        if (!ctrlBox || ctrlBox.width === 0 || ctrlBox.height === 0) continue;
+        const ctrlLabel = await ctrl.evaluate(
+          (el) =>
+            `${el.tagName.toLowerCase()}[aria-label="${el.getAttribute('aria-label') ?? ''}"][placeholder="${el.getAttribute('placeholder') ?? ''}"]:"${(el.textContent ?? '').trim().slice(0, 24)}"`,
+        );
+        if (ctrlBox.x + ctrlBox.width > toolbarBox!.x + toolbarBox!.width + 1) {
+          const debugInfo = await ctrl.evaluate((el) => {
+            const chain: Array<Record<string, string | number>> = [];
+            let cur: HTMLElement | null = el as HTMLElement;
+            while (cur && chain.length < 10) {
+              const cs = getComputedStyle(cur);
+              const r = cur.getBoundingClientRect();
+              chain.push({
+                tag: cur.tagName,
+                cls: cur.className.toString().slice(0, 60),
+                testId: cur.getAttribute('data-testid') ?? '',
+                w: Math.round(r.width),
+                x: Math.round(r.x),
+                right: Math.round(r.right),
+                display: cs.display,
+                flexWrap: cs.flexWrap,
+                maxWidth: cs.maxWidth,
+                overflowX: cs.overflowX,
+              });
+              cur = cur.parentElement;
+            }
+            return chain;
+          });
+          console.log('DEBUG OVERFLOW', label, ctrlLabel, JSON.stringify(debugInfo, null, 2));
+        }
+        expect(ctrlBox.x, `${label}: control ${i} (${ctrlLabel}) left >= toolbar left`).toBeGreaterThanOrEqual(
+          toolbarBox!.x - 1,
+        );
+        expect(
+          ctrlBox.x + ctrlBox.width,
+          `${label}: control ${i} (${ctrlLabel}) right <= toolbar right`,
+        ).toBeLessThanOrEqual(toolbarBox!.x + toolbarBox!.width + 1);
+      }
+    };
+
+    const responsiveViewports = [
+      { name: 'desktop-1440', width: 1440, height: 900 },
+      { name: 'tablet-1024', width: 1024, height: 768 },
+      { name: 'tablet-768', width: 768, height: 1024 },
+      { name: 'mobile-390', width: 390, height: 844 },
+    ];
+
+    for (const vp of responsiveViewports) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.goto('/dashboards?project=observability&dashboard=cluster-overview', { waitUntil: 'domcontentloaded' });
+      await assertToolbarLayout(vp.name, false);
+
+      if (vp.width >= 600) {
+        await page.getByTestId('dashboard-toolbar').getByRole('button', { name: 'Edit', exact: true }).click();
+        await expect(page.getByTestId('dashboard-toolbar').getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+        await assertToolbarLayout(`${vp.name}-edit`, false);
+        await page.getByTestId('dashboard-toolbar').getByRole('button', { name: 'Cancel', exact: true }).click();
+      }
+
+      await page.getByTestId('dashboard-toolbar').getByRole('button', { name: 'Fullscreen' }).click();
+      await expect(page.getByTestId('dashboard-toolbar').getByRole('button', { name: 'Exit Fullscreen (Esc)' })).toBeVisible();
+      await assertToolbarLayout(`${vp.name}-fullscreen`, true);
+      await page.getByTestId('dashboard-toolbar').getByRole('button', { name: 'Exit Fullscreen (Esc)' }).click();
+      await expect(page.getByTestId('dashboard-toolbar').getByRole('button', { name: 'Fullscreen' })).toBeVisible();
+    }
+
+    // 9. ExploreView (/explore) responsive wrapping & zero 8px indent at 768px and 390px
+    for (const vp of [
+      { name: 'explore-tablet-768', width: 768, height: 1024 },
+      { name: 'explore-mobile-390', width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.goto('/explore', { waitUntil: 'domcontentloaded' });
+      const expCard = page.locator('.MuiCard-root', { has: page.getByTestId('explore-toolbar') });
+      await expect(expCard, `${vp.name}: explore card visible`).toBeVisible();
+      const expBox = await expCard.boundingBox();
+      expect(expBox, `${vp.name}: explore card boundingBox`).not.toBeNull();
+      const expOverflow = await expCard.evaluate((el) => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+        wrappedIndent: Array.from(
+          el.querySelectorAll('[data-testid="explore-toolbar"] > .MuiBox-root > .MuiStack-root > .MuiStack-root > *'),
+        ).map((child) => parseFloat(getComputedStyle(child).marginLeft)),
+      }));
+      expect(expOverflow.scrollWidth, `${vp.name}: no horizontal overflow`).toBeLessThanOrEqual(
+        expOverflow.clientWidth,
+      );
+      for (const ml of expOverflow.wrappedIndent) {
+        expect(ml, `${vp.name}: no 8px left-indent on wrapped TimeRangeControls items`).toBe(0);
+      }
+      const expControls = expCard.locator('button:visible, input:visible');
+      const expCount = await expControls.count();
+      for (let i = 0; i < expCount; i += 1) {
+        const ctrlBox = await expControls.nth(i).boundingBox();
+        if (!ctrlBox || ctrlBox.width === 0 || ctrlBox.height === 0) continue;
+        expect(ctrlBox.x + ctrlBox.width, `${vp.name}: control ${i} right <= card right`).toBeLessThanOrEqual(
+          expBox!.x + expBox!.width + 1,
+        );
+      }
+    }
+
+    // 10. Long dashboard title, long variable value, and scrolled sticky AppBar (MuiPaper-elevation4) at 390px and 768px
+    await page.route('**/api/v1/projects/observability/dashboards/cluster-overview', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          kind: 'Dashboard',
+          metadata: {
+            name: 'cluster-overview',
+            project: 'observability',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            version: 1,
+          },
+          spec: {
+            display: {
+              name: 'Very Long Observability Cluster Overview Dashboard Title That Must Truncate Cleanly With Ellipsis On Small Screens',
+            },
+            duration: '1h',
+            variables: [
+              {
+                kind: 'TextVariable',
+                spec: {
+                  name: 'env',
+                  display: { name: 'Environment' },
+                  value: 'production-us-east-1-kubernetes-cluster-primary-workload-namespace-very-long-value',
+                },
+              },
+              {
+                kind: 'ListVariable',
+                spec: {
+                  name: 'region',
+                  display: { name: 'Region' },
+                  allowMultiple: false,
+                  allowAllValue: true,
+                  plugin: { kind: 'StaticListVariable', spec: { values: ['us-east', 'us-west'] } },
+                },
+              },
+              {
+                kind: 'ListVariable',
+                spec: {
+                  name: 'services',
+                  display: { name: 'Services' },
+                  allowMultiple: true,
+                  allowAllValue: true,
+                  plugin: { kind: 'StaticListVariable', spec: { values: ['api', 'worker', 'db'] } },
+                },
+              },
+            ],
+            layouts: [
+              {
+                kind: 'Grid',
+                spec: {
+                  display: { title: 'Tall Section' },
+                  items: [
+                    { x: 0, y: 0, width: 24, height: 24, content: { $ref: '#/spec/panels/tallPanel' } },
+                    { x: 0, y: 24, width: 24, height: 24, content: { $ref: '#/spec/panels/tallPanel' } },
+                  ],
+                },
+              },
+            ],
+            panels: {
+              tallPanel: {
+                kind: 'Panel',
+                spec: {
+                  display: { name: 'Tall Panel' },
+                  plugin: { kind: 'Markdown', spec: { text: 'Spacer panel for sticky scroll verification' } },
+                },
+              },
+            },
+          },
+        }),
+      });
+    });
+
+    for (const vp of [
+      { name: 'edge-tablet-768', width: 768, height: 1024 },
+      { name: 'edge-mobile-390', width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.goto('/dashboards?project=observability&dashboard=cluster-overview', { waitUntil: 'domcontentloaded' });
+      await assertToolbarLayout(vp.name, false);
+
+      // Verify long title truncates with ellipsis rather than overflowing
+      const titleBox = await page
+        .getByTestId('dashboard-toolbar')
+        .locator('h6, .MuiTypography-subtitle1')
+        .first()
+        .evaluate((el) => {
+          const cs = getComputedStyle(el);
+          return {
+            textOverflow: cs.textOverflow,
+            overflow: cs.overflow,
+            whiteSpace: cs.whiteSpace,
+            clientWidth: el.clientWidth,
+            scrollWidth: el.scrollWidth,
+          };
+        });
+      expect(titleBox.textOverflow, `${vp.name}: title textOverflow`).toBe('ellipsis');
+      expect(titleBox.whiteSpace, `${vp.name}: title whiteSpace`).toBe('nowrap');
+
+      // Scroll down to trigger sticky AppBar (MuiPaper-elevation4)
+      await page.evaluate(() => {
+        const main = document.querySelector('main');
+        if (main && main.scrollHeight > main.clientHeight) {
+          main.scrollTop = 600;
+        } else {
+          window.scrollTo(0, 600);
+        }
+      });
+      const stickyBar = page.locator('[data-testid="dashboard-toolbar"] .MuiAppBar-root.MuiPaper-elevation4');
+      await expect(stickyBar, `${vp.name}: sticky MuiPaper-elevation4 visible after scroll`).toBeVisible();
+      const stickyMetrics = await stickyBar.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        const inner = el.querySelector(':scope > .MuiBox-root > .MuiBox-root:first-of-type');
+        const innerCs = inner ? getComputedStyle(inner) : null;
+        const rect = el.getBoundingClientRect();
+        return {
+          pl: parseFloat(cs.paddingLeft),
+          pr: parseFloat(cs.paddingRight),
+          pt: parseFloat(cs.paddingTop),
+          pb: parseFloat(cs.paddingBottom),
+          innerFlexWrap: innerCs?.flexWrap ?? '',
+          innerOverflowX: innerCs?.overflowX ?? '',
+          right: rect.right,
+          left: rect.left,
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+        };
+      });
+      expect(stickyMetrics.pl, `${vp.name}: sticky AppBar paddingLeft >= 20`).toBeGreaterThanOrEqual(20);
+      expect(stickyMetrics.pr, `${vp.name}: sticky AppBar paddingRight >= 20`).toBeGreaterThanOrEqual(20);
+      expect(stickyMetrics.pt, `${vp.name}: sticky AppBar paddingTop >= 8`).toBeGreaterThanOrEqual(8);
+      expect(stickyMetrics.pb, `${vp.name}: sticky AppBar paddingBottom >= 8`).toBeGreaterThanOrEqual(8);
+      expect(stickyMetrics.innerFlexWrap, `${vp.name}: sticky AppBar inner flexWrap`).toBe('wrap');
+      expect(stickyMetrics.innerOverflowX, `${vp.name}: sticky AppBar inner overflowX`).toBe('visible');
+      expect(stickyMetrics.scrollWidth, `${vp.name}: sticky scrollWidth <= clientWidth`).toBeLessThanOrEqual(
+        stickyMetrics.clientWidth,
+      );
+    }
   });
 });

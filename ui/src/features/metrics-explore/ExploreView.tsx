@@ -77,8 +77,20 @@ function ExploreWorkspace({
           },
           '& [data-testid="explore-toolbar"] > .MuiBox-root > .MuiStack-root > .MuiStack-root': {
             flexWrap: 'wrap',
-            rowGap: 1,
+            gap: 1,
             alignItems: 'center',
+            '& > :not(style) ~ :not(style)': {
+              ml: 0,
+            },
+            '& > .MuiStack-root': {
+              flexWrap: 'wrap',
+              gap: 1,
+              maxWidth: '100%',
+              alignItems: 'center',
+              '& > :not(style) ~ :not(style)': {
+                ml: 0,
+              },
+            },
           },
         }}
       >

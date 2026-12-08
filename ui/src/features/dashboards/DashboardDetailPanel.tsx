@@ -141,6 +141,7 @@ export function DashboardDetailPanel({
           sx={(theme) => ({
             flex: 1,
             minHeight: 0,
+            ...(isFullscreen && !isEmbed ? { p: { xs: 1.5, md: 2 } } : {}),
             // Fix upstream @perses-dev/dashboards@0.55.1 PanelActions layout bug where
             // hovering sets --panel-hover: block and OverflowMenu renders a block Box
             // with background.default, forcing a line break inside the panel header.
@@ -166,12 +167,74 @@ export function DashboardDetailPanel({
                     mb: 1.5,
                   },
                   '& [data-testid="dashboard-toolbar"] > .MuiBox-root:first-of-type': {
-                    px: 2,
-                    py: 1.25,
+                    px: 2.5,
+                    py: 1.5,
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    rowGap: 1.25,
+                    columnGap: 2,
+                  },
+                  '& [data-testid="dashboard-toolbar"] > .MuiBox-root:first-of-type > .MuiStack-root:not(:first-of-type)': {
+                    flexWrap: 'wrap',
+                    gap: 1,
+                    maxWidth: '100%',
+                    '& > :not(style) ~ :not(style)': {
+                      ml: 0,
+                    },
+                    '& > .MuiStack-root': {
+                      flexWrap: 'wrap',
+                      gap: 1,
+                      ml: 0,
+                      whiteSpace: 'normal',
+                      maxWidth: '100%',
+                      '& > :not(style) ~ :not(style)': {
+                        ml: 0,
+                      },
+                    },
                   },
                   '& [data-testid="dashboard-toolbar"] > .MuiBox-root:last-of-type': {
-                    px: 2,
-                    pb: 1.5,
+                    px: 2.5,
+                    pt: 1.25,
+                    pb: 1.75,
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 1.5,
+                  },
+                  '& [data-testid="dashboard-toolbar"] > .MuiBox-root:last-of-type > .MuiBox-root:first-of-type': {
+                    width: { xs: '100%', md: 'auto' },
+                    flex: { xs: '0 0 auto', md: '1 1 280px' },
+                    minWidth: 0,
+                  },
+                  '& [data-testid="dashboard-toolbar"] > .MuiBox-root:last-of-type > .MuiStack-root': {
+                    maxWidth: '100%',
+                    flexWrap: 'wrap',
+                    gap: 1,
+                    justifyContent: { xs: 'flex-start', md: 'flex-end' },
+                    ml: { xs: 0, md: 'auto' },
+                    '& > .MuiStack-root': {
+                      flexWrap: 'wrap',
+                      gap: 1,
+                      mt: 0,
+                      ml: 0,
+                      maxWidth: '100%',
+                      alignItems: 'center',
+                      '& > :not(style) ~ :not(style)': {
+                        ml: 0,
+                      },
+                      '& > .MuiStack-root': {
+                        flexWrap: 'wrap',
+                        gap: 1,
+                        maxWidth: '100%',
+                        alignItems: 'center',
+                        '& > :not(style) ~ :not(style)': {
+                          ml: 0,
+                        },
+                      },
+                    },
+                  },
+                  '& [data-testid="dashboard-toolbar"] [data-testid="variable-list"]': {
+                    mb: 0,
+                    maxWidth: '100%',
                   },
                   '& [data-testid="dashboard-toolbar"] [data-testid="variable-list"] .MuiAppBar-root.MuiPaper-elevation0':
                     {
@@ -179,9 +242,25 @@ export function DashboardDetailPanel({
                       boxShadow: 'none',
                       backgroundColor: 'transparent',
                     },
+                  '& [data-testid="dashboard-toolbar"] [data-testid="variable-list"] .MuiAppBar-root > .MuiBox-root > .MuiBox-root:first-of-type':
+                    {
+                      pt: 0,
+                      flexWrap: 'wrap',
+                      maxWidth: '100%',
+                      overflowX: 'visible',
+                    },
+                  '& [data-testid="dashboard-toolbar"] [data-testid="variable-list"] [data-testid^="variable-"]':
+                    {
+                      maxWidth: '100%',
+                      '& .MuiFormControl-root, & .MuiAutocomplete-root': {
+                        maxWidth: '100%',
+                      },
+                    },
                   '& [data-testid="dashboard-toolbar"] [data-testid="variable-list"] .MuiAppBar-root.MuiPaper-elevation4':
                     {
                       backgroundColor: theme.palette.surface.bgSurface,
+                      px: 2.5,
+                      py: 1,
                     },
                   '& [data-testid="dashboard-toolbar"] .MuiButton-root': {
                     height: 34,
@@ -208,14 +287,10 @@ export function DashboardDetailPanel({
                     {
                       padding: '5px',
                     },
-                  // Avoid double outer/inner horizontal padding on the panel grid when App.tsx <main> already applies outer padding
-                  ...(!isFullscreen
-                    ? {
-                        '& [data-testid="dashboard-toolbar"] + .MuiBox-root': {
-                          px: 0,
-                        },
-                      }
-                    : {}),
+                  // Avoid double outer/inner horizontal padding on the panel grid when App.tsx <main> or fullscreen wrapper already applies outer padding
+                  '& [data-testid="dashboard-toolbar"] + .MuiBox-root': {
+                    px: 0,
+                  },
                 }
               : {}),
             // In embed mode:
@@ -248,7 +323,14 @@ export function DashboardDetailPanel({
               userPreferenceTimezone={userPreferenceTimezone}
               dashboardTitleComponent={
                 isEmbed ? undefined : (
-                  <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                  <Stack
+                    direction="row"
+                    spacing={1}
+                    alignItems="center"
+                    flexWrap="wrap"
+                    useFlexGap
+                    sx={{ minWidth: 0, flex: '1 1 auto', maxWidth: '100%' }}
+                  >
                     {!isFullscreen && (
                       <Button
                         size="small"
@@ -259,7 +341,7 @@ export function DashboardDetailPanel({
                         All Dashboards
                       </Button>
                     )}
-                    <Typography variant="subtitle1" fontWeight={700} noWrap>
+                    <Typography variant="subtitle1" fontWeight={700} noWrap sx={{ minWidth: 0, maxWidth: '100%' }}>
                       {selectedProject} / {getResourceDisplayName(displayedDashboard)}
                     </Typography>
                     <DashboardDatasourcesIndicator datasources={resolvedDatasources} />
