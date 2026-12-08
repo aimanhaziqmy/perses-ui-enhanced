@@ -325,7 +325,7 @@ export function HostsView() {
           placeholder="Filter groups..."
           value={groupFilterText}
           onChange={(e) => setGroupFilterText(e.target.value)}
-          sx={{ mb: 1.25, '& .MuiInputBase-input': { fontSize: 12.5, py: 0.75 } }}
+          sx={{ mb: 1.25, '& .MuiInputBase-input': { fontSize: 12.5 } }}
         />
         <Stack spacing={0.4}>
           {visibleGroups
@@ -452,7 +452,7 @@ export function HostsView() {
               size="small"
               variant="text"
               onClick={() => setShowSummaryCards((prev) => !prev)}
-              sx={{ fontSize: 11, py: 0, color: 'text.secondary' }}
+              sx={{ fontSize: 11, height: 22, py: 0, color: 'text.secondary' }}
             >
               {showSummaryCards ? '▲ Hide host summary' : '▼ Show host summary'}
             </Button>
@@ -490,7 +490,7 @@ export function HostsView() {
                   setSearchText(e.target.value);
                   setPage(0);
                 }}
-                sx={{ width: { xs: '100%', sm: 380 }, '& .MuiInputBase-input': { fontSize: 13, py: 0.75 } }}
+                sx={{ width: { xs: '100%', sm: 380 }, '& .MuiInputBase-input': { fontSize: 13 } }}
               />
             </Stack>
 
@@ -515,6 +515,7 @@ export function HostsView() {
                 variant="outlined"
                 color="primary"
                 label={`Source: ${activeTarget.name} (${filteredHosts.length} nodes)`}
+                sx={{ height: 26, fontSize: 11.5 }}
               />
             </Stack>
           </Box>

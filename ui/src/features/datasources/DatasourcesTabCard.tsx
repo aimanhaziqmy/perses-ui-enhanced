@@ -136,7 +136,7 @@ export function DatasourcesTabCard({
               onChangeSearchText(e.target.value);
               onChangePage(0);
             }}
-            sx={{ width: { xs: '100%', sm: 270 }, '& .MuiInputBase-input': { fontSize: 13, py: 0.75 } }}
+            sx={{ width: { xs: '100%', sm: 270 }, '& .MuiInputBase-input': { fontSize: 13 } }}
           />
 
           <FormControl size="small" sx={{ minWidth: 180 }}>

@@ -409,9 +409,14 @@ export function UsersView() {
               placeholder="Username, first name or last name..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              sx={{ width: { xs: '100%', sm: 290 }, '& .MuiInputBase-input': { fontSize: 13, py: 0.75 } }}
+              sx={{ width: { xs: '100%', sm: 290 }, '& .MuiInputBase-input': { fontSize: 13 } }}
             />
-            <Chip size="small" variant="outlined" label={`Total ${filtered.length} users`} />
+            <Chip
+              size="small"
+              variant="outlined"
+              label={`Total ${filtered.length} users`}
+              sx={{ height: 26, fontSize: 11.5 }}
+            />
           </Stack>
 
           <Button size="small" variant="contained" startIcon={<Plus />} onClick={openCreateUser}>

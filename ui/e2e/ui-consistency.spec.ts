@@ -1293,4 +1293,103 @@ test.describe('Phase 4 UI Consistency, Accessibility & Theme Guardrails', () => 
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('unified 34px toolbar control heights, 26px status chips, and ExploreView Card framing', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await installApiMocks(page, { username: 'admin', themeMode: 'light', mockExplorePlugins: true });
+
+    const expectHeight = async (locator: ReturnType<Page['locator']>, expected: number, label: string) => {
+      await expect(locator, `${label} should be visible`).toBeVisible();
+      const box = await locator.boundingBox();
+      expect(box, `${label} should have boundingBox`).not.toBeNull();
+      expect(Math.round(box!.height), `${label} height`).toBe(expected);
+    };
+
+    // 1. Metrics Explorer (/explore): Card wrapper + 34px controls
+    await page.goto('/explore', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('explore-toolbar')).toBeVisible();
+    const exploreCard = page.locator('.MuiCard-root', { has: page.getByTestId('explore-toolbar') });
+    await expect(exploreCard).toHaveCount(1);
+    const dsScopeInput = exploreCard.locator('.MuiOutlinedInput-root').first();
+    await expectHeight(dsScopeInput, 34, 'Explore Datasource Scope Select');
+    await expectHeight(page.locator('.MuiChip-root', { hasText: 'Explore Plugins' }), 34, 'Explore Plugins Chip');
+    await expectHeight(exploreCard.getByRole('button', { name: 'Refresh' }), 34, 'Explore TimeRangeControls Refresh');
+
+    // 2. Logs Explorer (/explore/logs)
+    await page.goto('/explore/logs', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByRole('button', { name: 'Query', exact: true })).toBeVisible();
+    await expectHeight(page.getByRole('button', { name: 'Query', exact: true }), 34, 'Logs Query button');
+    await expectHeight(page.getByRole('button', { name: 'Live', exact: true }), 34, 'Logs Live button');
+    await expectHeight(page.getByRole('button', { name: 'Local', exact: true }), 34, 'Logs Local toggle');
+    await expectHeight(page.getByRole('button', { name: 'UTC', exact: true }), 34, 'Logs UTC toggle');
+    await expectHeight(page.getByRole('button', { name: 'Query History' }), 34, 'Logs History IconButton');
+    await expectHeight(page.getByRole('button', { name: 'Logs Explorer Preferences' }), 34, 'Logs Prefs IconButton');
+    await expectHeight(page.getByRole('button', { name: /^Fields \(/ }), 34, 'Logs Fields button');
+    await expectHeight(page.getByRole('button', { name: 'Original', exact: true }), 34, 'Logs Original toggle');
+    await expectHeight(page.getByRole('button', { name: 'Export', exact: true }), 34, 'Logs Export button');
+
+    // 3. Traces Explorer (/explore/traces)
+    await page.goto('/explore/traces', { waitUntil: 'domcontentloaded' });
+    await expectHeight(page.getByRole('button', { name: 'Find Traces' }), 34, 'Traces Find Traces button');
+    await expectHeight(page.getByRole('button', { name: 'Lookup Trace' }), 34, 'Traces Lookup Trace button');
+    await expectHeight(page.getByRole('button', { name: 'Refresh services, operations and traces' }), 34, 'Traces Refresh IconButton');
+    await expectHeight(page.getByPlaceholder('e.g. http.status_code=500 error=true').locator('..'), 34, 'Traces Tags TextField');
+
+    // 4. Alert Rules (/alerts) & Backend Alerts (/alerts/backend) & Cluster Events (/events)
+    await page.goto('/alerts', { waitUntil: 'domcontentloaded' });
+    await expectHeight(page.getByRole('button', { name: 'Refresh alert rules' }), 34, 'Alerts Refresh IconButton');
+    await expectHeight(page.getByRole('button', { name: 'Add rule' }), 34, 'Alerts Add rule button');
+    await expectHeight(page.getByPlaceholder('Name, group or query...').locator('..'), 34, 'Alerts Search TextField');
+    await expectHeight(page.locator('.MuiChip-root', { hasText: 'On-Demand Checks (Client-Evaluated)' }), 26, 'Alerts On-Demand Chip');
+
+    await page.goto('/alerts/backend', { waitUntil: 'domcontentloaded' });
+    await expectHeight(page.getByRole('button', { name: 'Refresh /api/v1/rules and /api/v1/alerts' }), 34, 'Backend Alerts Refresh IconButton');
+    await expectHeight(page.locator('.MuiChip-root', { hasText: /active alerts/ }), 26, 'Backend active alerts Chip');
+    await expectHeight(page.locator('.MuiChip-root', { hasText: /backend rules/ }), 26, 'Backend rules Chip');
+
+    await page.goto('/events', { waitUntil: 'domcontentloaded' });
+    await expectHeight(page.getByRole('button', { name: 'Refresh cluster events' }), 34, 'Events Refresh IconButton');
+    await expectHeight(page.getByRole('button', { name: 'Export', exact: true }), 34, 'Events Export button');
+    await expectHeight(page.getByPlaceholder('Filter results (pod, reason, message)...').locator('..'), 34, 'Events Search TextField');
+    await expectHeight(page.locator('.MuiChip-root', { hasText: /^Events \(6h\):/ }), 26, 'Events count Chip');
+
+    // 5. Hosts (/hosts), Dashboards (/dashboards), Data Sources (/datasources), Secrets (/secrets), Variables (/variables)
+    await page.goto('/hosts', { waitUntil: 'domcontentloaded' });
+    await expectHeight(page.getByRole('button', { name: 'Refresh hosts' }), 34, 'Hosts Refresh IconButton');
+    await expectHeight(page.getByPlaceholder('Search multiple keywords with spaces (host, IP, role, GPU)...').locator('..'), 34, 'Hosts Search TextField');
+    await expectHeight(page.locator('.MuiChip-root', { hasText: /^Source:/ }), 26, 'Hosts Source Chip');
+
+    await page.goto('/dashboards', { waitUntil: 'domcontentloaded' });
+    await expectHeight(page.getByRole('button', { name: 'New project' }), 34, 'Dashboards New project button');
+    await expectHeight(page.getByRole('button', { name: 'New dashboard', exact: true }), 34, 'Dashboards New dashboard button');
+    await expectHeight(page.getByPlaceholder('Search projects or dashboards...').locator('..'), 34, 'Dashboards Search TextField');
+
+    await page.goto('/datasources', { waitUntil: 'domcontentloaded' });
+    await expectHeight(page.getByRole('button', { name: 'Test connectivity' }), 34, 'Datasources Test connectivity button');
+    await expectHeight(page.getByRole('button', { name: 'Add data source' }), 34, 'Datasources Add button');
+    await expectHeight(page.getByPlaceholder('Search name, plugin, or scope...').locator('..'), 34, 'Datasources Search TextField');
+
+    await page.goto('/secrets', { waitUntil: 'domcontentloaded' });
+    await expectHeight(page.getByRole('button', { name: 'Add secret' }), 34, 'Secrets Add button');
+    await expectHeight(page.getByPlaceholder('Search secret name or scope...').locator('..'), 34, 'Secrets Search TextField');
+
+    await page.goto('/variables', { waitUntil: 'domcontentloaded' });
+    await expectHeight(page.getByRole('button', { name: 'Add variable' }), 34, 'Variables Add button');
+    await expectHeight(page.getByPlaceholder('Search variable name, kind, or scope...').locator('..'), 34, 'Variables Search TextField');
+
+    // 6. Users (/users), Roles (/roles), Site Settings (/settings) & Header (28px)
+    await page.goto('/users', { waitUntil: 'domcontentloaded' });
+    await expectHeight(page.getByRole('button', { name: 'Add local user' }), 34, 'Users Add button');
+    await expectHeight(page.getByPlaceholder('Username, first name or last name...').locator('..'), 34, 'Users Search TextField');
+    await expectHeight(page.locator('.MuiChip-root', { hasText: /^Total .* users$/ }), 26, 'Users Total Chip');
+    await expectHeight(page.getByRole('button', { name: 'Sign out' }), 28, 'Header Sign out button');
+
+    await page.goto('/roles', { waitUntil: 'domcontentloaded' });
+    await expectHeight(page.getByRole('button', { name: /Add GlobalRole/ }), 34, 'Roles Add button');
+
+    await page.goto('/settings', { waitUntil: 'domcontentloaded' });
+    await page.getByText('Query Activity', { exact: true }).and(page.locator(':visible')).click();
+    await expectHeight(page.getByRole('button', { name: 'Refresh', exact: true }), 34, 'QueryActivity Refresh button');
+    await expectHeight(page.getByRole('button', { name: '24h', exact: true }), 34, 'QueryActivity 24h toggle');
+  });
 });

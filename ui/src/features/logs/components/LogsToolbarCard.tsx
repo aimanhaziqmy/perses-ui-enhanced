@@ -251,7 +251,7 @@ export function LogsToolbarCard({
                 color={activeScope.mode === 'no-workspace' ? 'warning' : 'info'}
                 variant="outlined"
                 label={activeScope.label}
-                sx={{ height: 24, fontSize: 11.5, fontWeight: 500 }}
+                sx={{ height: 26, fontSize: 11.5, fontWeight: 500 }}
               />
             </Tooltip>
           )}
@@ -284,7 +284,7 @@ export function LogsToolbarCard({
                 SelectDisplayProps={{ 'aria-label': 'Preset collection' }}
                 value={effectiveSelectedCollection}
                 onChange={(e) => onSelectCollection(e.target.value)}
-                sx={{ height: 24, fontSize: 11.5 }}
+                sx={{ height: 24, fontSize: 11.5, '& .MuiSelect-select': { py: 0 } }}
               >
                 <MenuItem value="__all__" sx={{ fontSize: 12 }}>
                   All collections ({presets.length})
@@ -344,17 +344,18 @@ export function LogsToolbarCard({
             size="small"
             variant="text"
             onClick={onOpenManagePresets}
-            sx={{ fontSize: 11.5, minWidth: 0, px: 0.75, py: 0 }}
+            sx={{ fontSize: 11.5, minWidth: 0, height: 24, px: 0.75, py: 0 }}
           >
             Manage presets
           </Button>
         </Stack>
 
         {/* Search Query Input Bar */}
-        <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25} alignItems="stretch">
+        <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25} alignItems={{ xs: 'stretch', md: 'center' }}>
           <Box
             sx={{
               flex: 1,
+              height: 34,
               display: 'flex',
               alignItems: 'center',
               border: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
@@ -366,7 +367,9 @@ export function LogsToolbarCard({
             <Box
               sx={{
                 px: 1.5,
-                py: 0.9,
+                height: '100%',
+                display: 'flex',
+                alignItems: 'center',
                 bgcolor: muiTheme.palette.surface.bgSubtle,
                 borderRight: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
                 fontSize: 12.5,
@@ -420,7 +423,6 @@ export function LogsToolbarCard({
               flexShrink: 0,
               '& .MuiToggleButton-root': {
                 px: 1.1,
-                py: 0.4,
                 fontSize: 12,
                 textTransform: 'none',
                 fontWeight: 600,
@@ -437,11 +439,12 @@ export function LogsToolbarCard({
               color="primary"
               onDelete={onClearCustomZoom}
               label={`Zoom: ${formatCompactTs(activeTab.customStartIso, useUtc)} ~ ${formatCompactTs(activeTab.customEndIso, useUtc)}`}
-              sx={{ alignSelf: 'center', fontFamily: 'monospace', fontSize: 11.5 }}
+              sx={{ height: 26, alignSelf: 'center', fontFamily: 'monospace', fontSize: 11.5 }}
             />
           )}
 
           <Button
+            size="small"
             variant="contained"
             color="primary"
             onClick={onTriggerQuery}
@@ -452,6 +455,7 @@ export function LogsToolbarCard({
           </Button>
 
           <Button
+            size="small"
             variant={liveMode ? 'contained' : 'outlined'}
             color={liveMode ? 'success' : 'inherit'}
             onClick={onToggleLiveMode}

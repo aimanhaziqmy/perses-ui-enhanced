@@ -207,7 +207,7 @@ export function QueryActivityTab() {
                     SelectDisplayProps={{ 'aria-label': 'VictoriaLogs datasource' }}
                     value={selectedTargetKey}
                     onChange={(e) => setSelectedTargetKey(e.target.value)}
-                    sx={{ height: 32, fontSize: 12.5 }}
+                    sx={{ fontSize: 12.5 }}
                   >
                     {vlTargets.map((t) => (
                       <MenuItem key={datasourceTargetKey(t)} value={datasourceTargetKey(t)} sx={{ fontSize: 12.5 }}>
@@ -227,7 +227,7 @@ export function QueryActivityTab() {
                 }}
               >
                 {QUERY_ACTIVITY_WINDOWS.map((w) => (
-                  <ToggleButton key={w.id} value={w.id} sx={{ px: 1.25, py: 0.4, fontSize: 12 }}>
+                  <ToggleButton key={w.id} value={w.id} sx={{ px: 1.25, fontSize: 12 }}>
                     {w.id}
                   </ToggleButton>
                 ))}
@@ -242,7 +242,6 @@ export function QueryActivityTab() {
                   setRefreshNonce((n) => n + 1);
                   void refetch();
                 }}
-                sx={{ height: 32 }}
               >
                 {isFetching ? 'Loading...' : 'Refresh'}
               </Button>

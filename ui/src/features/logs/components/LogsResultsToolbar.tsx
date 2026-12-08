@@ -113,7 +113,7 @@ export function LogsResultsToolbar({
           variant={fieldsSidebarOpen ? 'contained' : 'outlined'}
           color={fieldsSidebarOpen ? 'primary' : 'inherit'}
           onClick={onToggleFieldsSidebar}
-          sx={{ py: 0.35, px: 1.25, fontSize: 12 }}
+          sx={{ px: 1.25, fontSize: 12 }}
         >
           Fields ({allDiscoveredFieldNames.length})
         </Button>
@@ -125,10 +125,10 @@ export function LogsResultsToolbar({
             if (val) onChangeDisplayMode(val);
           }}
         >
-          <ToggleButton value="original" sx={{ px: 1.5, py: 0.4, fontSize: 12 }}>
+          <ToggleButton value="original" sx={{ px: 1.5, fontSize: 12 }}>
             Original
           </ToggleButton>
-          <ToggleButton value="table" sx={{ px: 1.5, py: 0.4, fontSize: 12 }}>
+          <ToggleButton value="table" sx={{ px: 1.5, fontSize: 12 }}>
             Table
           </ToggleButton>
         </ToggleButtonGroup>
@@ -141,7 +141,7 @@ export function LogsResultsToolbar({
               color="inherit"
               startIcon={<TableColumn fontSize="small" />}
               onClick={(e: React.MouseEvent<HTMLElement>) => setColumnsAnchorEl(e.currentTarget)}
-              sx={{ py: 0.35, px: 1.25, fontSize: 12 }}
+              sx={{ px: 1.25, fontSize: 12 }}
             >
               Columns ({tableColumns.length})
             </Button>
@@ -165,7 +165,7 @@ export function LogsResultsToolbar({
                   size="small"
                   variant="text"
                   onClick={onResetTableColumns}
-                  sx={{ fontSize: 11, minWidth: 0, py: 0, px: 0.75 }}
+                  sx={{ fontSize: 11, minWidth: 0, height: 24, py: 0, px: 0.75 }}
                 >
                   Reset default
                 </Button>
@@ -254,7 +254,7 @@ export function LogsResultsToolbar({
                 color="warning"
                 startIcon={<ArrowDown fontSize="small" />}
                 onClick={onResumeLiveScroll}
-                sx={{ py: 0.35, fontSize: 12 }}
+                sx={{ fontSize: 12 }}
               >
                 Resume Live Scroll
               </Button>
@@ -266,7 +266,7 @@ export function LogsResultsToolbar({
               startIcon={<DeleteSweep fontSize="small" />}
               onClick={onClearLiveLogs}
               disabled={entriesCount === 0}
-              sx={{ py: 0.35, fontSize: 12 }}
+              sx={{ fontSize: 12 }}
             >
               Clear
             </Button>
@@ -286,7 +286,7 @@ export function LogsResultsToolbar({
           startIcon={exportingLogs ? <CircularProgress size={14} color="inherit" /> : <Download fontSize="small" />}
           disabled={exportingLogs || !hasActiveTarget}
           onClick={(e) => onOpenExportMenu(e.currentTarget)}
-          sx={{ py: 0.35, fontSize: 12 }}
+          sx={{ fontSize: 12 }}
         >
           {exportingLogs
             ? `Exporting${exportProgressCount > 0 ? ` (${exportProgressCount.toLocaleString()})` : '...'}`
@@ -298,7 +298,7 @@ export function LogsResultsToolbar({
             color="error"
             variant="text"
             onClick={onCancelExport}
-            sx={{ py: 0.35, fontSize: 11.5, minWidth: 0 }}
+            sx={{ fontSize: 11.5, minWidth: 0 }}
           >
             Cancel
           </Button>

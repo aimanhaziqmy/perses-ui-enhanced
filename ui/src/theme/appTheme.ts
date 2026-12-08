@@ -399,6 +399,44 @@ export function buildAppThemeOptions(mode: ThemeMode): ThemeOptions {
           },
         },
       },
+      MuiOutlinedInput: {
+        styleOverrides: {
+          root: ({ ownerState }) =>
+            ownerState.size === 'small' && !ownerState.multiline
+              ? {
+                  height: 34,
+                }
+              : {},
+          inputSizeSmall: ({ ownerState }) =>
+            !ownerState.multiline
+              ? {
+                  paddingTop: 5,
+                  paddingBottom: 5,
+                }
+              : {},
+        },
+      },
+      MuiInputLabel: {
+        styleOverrides: {
+          sizeSmall: {
+            '&:not(.MuiInputLabel-shrink)': {
+              transform: 'translate(14px, 7px) scale(1)',
+            },
+          },
+        },
+      },
+      MuiSelect: {
+        styleOverrides: {
+          select: ({ ownerState }) =>
+            ownerState.size === 'small'
+              ? {
+                  minHeight: 'unset',
+                  paddingTop: 5,
+                  paddingBottom: 5,
+                }
+              : {},
+        },
+      },
       MuiButton: {
         styleOverrides: {
           root: {
@@ -406,6 +444,31 @@ export function buildAppThemeOptions(mode: ThemeMode): ThemeOptions {
             fontWeight: 600,
             borderRadius: 6,
             transition: 'none',
+          },
+          sizeSmall: {
+            height: 34,
+            paddingTop: 5,
+            paddingBottom: 5,
+          },
+        },
+      },
+      MuiIconButton: {
+        styleOverrides: {
+          sizeSmall: {
+            width: 34,
+            height: 34,
+            padding: 5,
+          },
+        },
+      },
+      MuiToggleButton: {
+        styleOverrides: {
+          sizeSmall: {
+            height: 34,
+            paddingTop: 5,
+            paddingBottom: 5,
+            textTransform: 'none',
+            fontWeight: 600,
           },
         },
       },

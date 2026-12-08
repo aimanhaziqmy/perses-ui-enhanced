@@ -187,11 +187,17 @@ export function ClusterEventsTab({
             placeholder="Filter results (pod, reason, message)..."
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
-            sx={{ width: { xs: '100%', sm: 260 }, '& .MuiInputBase-input': { fontSize: 13, py: 0.75 } }}
+            sx={{ width: { xs: '100%', sm: 260 }, '& .MuiInputBase-input': { fontSize: 13 } }}
           />
         </Stack>
         <Stack direction="row" spacing={1} alignItems="center">
-          <Chip size="small" variant="outlined" color="primary" label={`Events (6h): ${events.length}`} />
+          <Chip
+            size="small"
+            variant="outlined"
+            color="primary"
+            label={`Events (6h): ${events.length}`}
+            sx={{ height: 26, fontSize: 11.5 }}
+          />
           <Button
             size="small"
             variant="outlined"

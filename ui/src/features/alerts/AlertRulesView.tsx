@@ -392,7 +392,7 @@ export function AlertRulesView({
               placeholder="Search groups..."
               value={groupFilterText}
               onChange={(e) => setGroupFilterText(e.target.value)}
-              sx={{ mb: 1.25, '& .MuiInputBase-input': { fontSize: 12.5, py: 0.75 } }}
+              sx={{ mb: 1.25, '& .MuiInputBase-input': { fontSize: 12.5 } }}
             />
             <Stack spacing={0.4}>
               {ruleGroups
@@ -486,7 +486,7 @@ export function AlertRulesView({
                   setSearchText(e.target.value);
                   setPage(0);
                 }}
-                sx={{ minWidth: 200, flex: 1, '& .MuiInputBase-input': { fontSize: 13, py: 0.75 } }}
+                sx={{ minWidth: 200, flex: 1, '& .MuiInputBase-input': { fontSize: 13 } }}
               />
 
               <Tooltip title="On-demand checks evaluate live PromQL and LogsQL queries in your browser session.">

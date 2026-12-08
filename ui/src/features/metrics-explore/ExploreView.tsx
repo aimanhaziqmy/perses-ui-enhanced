@@ -62,9 +62,10 @@ function ExploreWorkspace({
 
   return (
     <Stack spacing={1.5} sx={{ width: '100%' }}>
-      <Box
+      <Card
         sx={{
-          pt: 1.25,
+          px: 1.75,
+          py: 1.5,
           // Ensure ExploreToolbar and its TimeRangeControls wrap cleanly on narrow viewports
           '& [data-testid="explore-toolbar"] > .MuiBox-root': {
             flexWrap: 'wrap',
@@ -77,11 +78,12 @@ function ExploreWorkspace({
           '& [data-testid="explore-toolbar"] > .MuiBox-root > .MuiStack-root > .MuiStack-root': {
             flexWrap: 'wrap',
             rowGap: 1,
+            alignItems: 'center',
           },
         }}
       >
         <ExploreToolbar exploreTitleComponent={exploreTitleComponent} />
-      </Box>
+      </Card>
 
       {pluginsError ? (
         <Alert
@@ -360,7 +362,7 @@ export function ExploreView({
         size="small"
         variant="outlined"
         label="Explore Plugins"
-        sx={{ height: 24, fontSize: 11, fontFamily: 'monospace' }}
+        sx={{ height: 34, fontSize: 12, fontFamily: 'monospace' }}
       />
     </Stack>
   );

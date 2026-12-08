@@ -357,6 +357,7 @@ export function TracesExplorerView() {
               </FormControl>
 
               <Button
+                size="small"
                 variant="contained"
                 startIcon={<Magnify />}
                 onClick={() => {

@@ -157,8 +157,14 @@ export function BackendAlertsPanel() {
               color={firingAlerts.length > 0 ? 'error' : 'success'}
               variant="outlined"
               label={`${firingAlerts.length} active alerts`}
+              sx={{ height: 26, fontSize: 11.5 }}
             />
-            <Chip size="small" variant="outlined" label={`${flattenedRules.length} backend rules`} />
+            <Chip
+              size="small"
+              variant="outlined"
+              label={`${flattenedRules.length} backend rules`}
+              sx={{ height: 26, fontSize: 11.5 }}
+            />
           </Stack>
         </Box>
 

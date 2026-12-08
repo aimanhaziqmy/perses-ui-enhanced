@@ -86,7 +86,7 @@ export function SecretsTabCard({
             placeholder="Search secret name or scope..."
             value={secretSearch}
             onChange={(e) => onChangeSecretSearch(e.target.value)}
-            sx={{ width: { xs: '100%', sm: 270 }, '& .MuiInputBase-input': { fontSize: 13, py: 0.75 } }}
+            sx={{ width: { xs: '100%', sm: 270 }, '& .MuiInputBase-input': { fontSize: 13 } }}
           />
           <FormControl size="small" sx={{ minWidth: 180 }}>
             <Select
@@ -263,7 +263,7 @@ export function VariablesTabCard({
             placeholder="Search variable name, kind, or scope..."
             value={varSearch}
             onChange={(e) => onChangeVarSearch(e.target.value)}
-            sx={{ width: { xs: '100%', sm: 270 }, '& .MuiInputBase-input': { fontSize: 13, py: 0.75 } }}
+            sx={{ width: { xs: '100%', sm: 270 }, '& .MuiInputBase-input': { fontSize: 13 } }}
           />
           <FormControl size="small" sx={{ minWidth: 180 }}>
             <Select
