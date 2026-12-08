@@ -1187,4 +1187,110 @@ test.describe('Phase 4 UI Consistency, Accessibility & Theme Guardrails', () => 
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('Site Settings Public Shares tab lists shares, copies URL, and revokes share with confirmation', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await installApiMocks(page, { username: 'admin', themeMode: 'light' });
+
+    let shares = [
+      {
+        id: 'sh-active-1',
+        project: 'observability',
+        dashboard: 'cluster-overview',
+        panel: 'cpuUsage',
+        label: 'NOC TV',
+        allowedNamespaces: ['payments-prod'],
+        createdBy: 'admin',
+        createdAt: '2026-12-05T10:00:00Z',
+        expiresAt: '2099-01-01T00:00:00Z',
+      },
+      {
+        id: 'sh-expired-2',
+        project: 'observability',
+        dashboard: 'logs-overview',
+        allowedNamespaces: ['orders-prod'],
+        createdBy: 'alice',
+        createdAt: '2026-12-01T10:00:00Z',
+        expiresAt: '2020-01-01T00:00:00Z',
+      },
+    ];
+    let deletedId: string | null = null;
+
+    await page.route('**/api/shares**', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (req.method() === 'GET' && url.pathname === '/api/shares') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ shares }),
+        });
+      }
+      if (req.method() === 'DELETE' && url.pathname.startsWith('/api/shares/')) {
+        deletedId = decodeURIComponent(url.pathname.slice('/api/shares/'.length));
+        shares = shares.filter((s) => s.id !== deletedId);
+        return route.fulfill({ status: 204, body: '' });
+      }
+      return route.fallback();
+    });
+
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: {
+          writeText: async () => undefined,
+        },
+        configurable: true,
+      });
+    });
+
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(`${err.name}: ${err.message}`));
+
+    await page.goto('/settings', { waitUntil: 'domcontentloaded' });
+    await page.getByText('Public Shares', { exact: true }).and(page.locator(':visible')).click();
+
+    await expect(page.getByRole('table', { name: 'Public shares table' })).toBeVisible();
+    await expect(page.getByText('sh-active-1')).toBeVisible();
+    await expect(page.getByText('NOC TV')).toBeVisible();
+    await expect(page.getByText('Panel: cpuUsage')).toBeVisible();
+    await expect(page.getByText('sh-expired-2')).toBeVisible();
+    await expect(page.getByText('Total: 2')).toBeVisible();
+    await expect(page.getByText('Active: 1')).toBeVisible();
+    await expect(page.getByText('Expired: 1')).toBeVisible();
+
+    const axeResults = await new AxeBuilder({ page }).analyze();
+    const seriousOrCritical = axeResults.violations.filter(
+      (v) => v.impact === 'serious' || v.impact === 'critical',
+    );
+    expect(seriousOrCritical).toEqual([]);
+
+    // Copy dashboard URL should not trigger clipboard error
+    await page.getByRole('button', { name: 'Copy dashboard URL for share sh-active-1' }).click();
+    await expect(page.getByText(/Clipboard access failed/)).toHaveCount(0);
+
+    // Cancel revoke keeps share intact
+    await page.getByRole('button', { name: 'Revoke share sh-active-1' }).click();
+    await expect(page.getByRole('dialog', { name: 'Revoke Public Share?' })).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByRole('dialog', { name: 'Revoke Public Share?' })).toHaveCount(0);
+    await expect(page.getByText('sh-active-1')).toBeVisible();
+
+    // Confirm revoke deletes share and invalidates query
+    await page.getByRole('button', { name: 'Revoke share sh-active-1' }).click();
+    await page.getByRole('button', { name: 'Revoke Share' }).click();
+
+    await expect(
+      page.getByText('Revoked public share sh-active-1 (observability/cluster-overview).'),
+    ).toBeVisible();
+    expect(deletedId).toBe('sh-active-1');
+    await expect(
+      page.getByRole('table', { name: 'Public shares table' }).getByText('sh-active-1'),
+    ).toHaveCount(0);
+    await expect(page.getByText('Total: 1')).toBeVisible();
+    await expect(page.getByText('Active: 0')).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
 });
