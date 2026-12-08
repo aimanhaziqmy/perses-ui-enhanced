@@ -157,7 +157,36 @@ async function installApiMocks(
         duration: '1h',
         layouts: [],
         panels: {},
-        variables: [],
+        variables: [
+          {
+            kind: 'TextVariable',
+            spec: {
+              name: 'env',
+              display: { name: 'Environment' },
+              value: 'prod',
+            },
+          },
+          {
+            kind: 'ListVariable',
+            spec: {
+              name: 'region',
+              display: { name: 'Region' },
+              allowMultiple: false,
+              allowAllValue: true,
+              plugin: { kind: 'StaticListVariable', spec: { values: ['us-east', 'us-west'] } },
+            },
+          },
+          {
+            kind: 'ListVariable',
+            spec: {
+              name: 'services',
+              display: { name: 'Services' },
+              allowMultiple: true,
+              allowAllValue: true,
+              plugin: { kind: 'StaticListVariable', spec: { values: ['api', 'worker', 'db'] } },
+            },
+          },
+        ],
       },
     },
   ];
@@ -482,6 +511,18 @@ async function installApiMocks(
 
     if (pathname === '/api/v1/globalrolebindings') {
       return json(globalRoleBindings);
+    }
+
+    const singleDashboardMatch = /^\/api\/v1\/projects\/([^/]+)\/dashboards\/([^/]+)$/.exec(pathname);
+    if (singleDashboardMatch) {
+      const [, projectName, dashboardName] = singleDashboardMatch;
+      const found = dashboards.find(
+        (d) => d.metadata.project === projectName && d.metadata.name === dashboardName,
+      );
+      if (found) {
+        return json(found);
+      }
+      return json({ message: 'Dashboard not found' }, 404);
     }
 
     const projectMatch = /^\/api\/v1\/projects\/([^/]+)\/([^/]+)$/.exec(pathname);
@@ -1391,5 +1432,94 @@ test.describe('Phase 4 UI Consistency, Accessibility & Theme Guardrails', () => 
     await page.getByText('Query Activity', { exact: true }).and(page.locator(':visible')).click();
     await expectHeight(page.getByRole('button', { name: 'Refresh', exact: true }), 34, 'QueryActivity Refresh button');
     await expectHeight(page.getByRole('button', { name: '24h', exact: true }), 34, 'QueryActivity 24h toggle');
+
+    // 7. Dashboard Detail (/dashboards?project=observability&dashboard=cluster-overview): Card framing + 34px controls in normal & fullscreen
+    await page.goto('/dashboards?project=observability&dashboard=cluster-overview', { waitUntil: 'domcontentloaded' });
+    const dashToolbar = page.getByTestId('dashboard-toolbar');
+    await expect(dashToolbar).toBeVisible();
+    await expect(dashToolbar).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(dashToolbar).toHaveCSS('border-top-width', '1px');
+    await expect(dashToolbar).toHaveCSS('border-top-style', 'solid');
+    await expect(dashToolbar).toHaveCSS('border-top-color', 'rgb(229, 231, 235)');
+    await expect(dashToolbar).toHaveCSS('border-radius', '8px');
+
+    await expectHeight(dashToolbar.getByRole('button', { name: 'All Dashboards' }), 34, 'Dashboard All Dashboards button');
+    await expectHeight(dashToolbar.getByRole('button', { name: 'Share' }), 34, 'Dashboard Share button');
+    await expectHeight(dashToolbar.getByRole('button', { name: 'Fullscreen' }), 34, 'Dashboard Fullscreen button');
+    await expectHeight(dashToolbar.getByRole('button', { name: 'Edit', exact: true }), 34, 'Dashboard Edit button');
+    await expectHeight(dashToolbar.getByRole('button', { name: 'Refresh' }), 34, 'Dashboard TimeRangeControls Refresh');
+    await expectHeight(
+      dashToolbar.getByTestId('variable-list').locator('.MuiInputBase-root').nth(0),
+      34,
+      'Dashboard TextVariable input',
+    );
+    await expectHeight(
+      dashToolbar.getByTestId('variable-list').locator('.MuiInputBase-root').nth(1),
+      34,
+      'Dashboard single-select ListVariable input',
+    );
+    await expectHeight(
+      dashToolbar.getByTestId('variable-list').locator('.MuiInputBase-root').nth(2),
+      34,
+      'Dashboard multi-select ListVariable input',
+    );
+    await expectHeight(
+      dashToolbar.getByTestId('variable-list').locator('.MuiIconButton-root:not(.MuiAutocomplete-popupIndicator):not(.MuiAutocomplete-clearIndicator)').first(),
+      34,
+      'Dashboard Pin IconButton',
+    );
+    await expectHeight(dashToolbar.locator('#download-dashboard-button'), 34, 'Dashboard Download button');
+    await expectHeight(dashToolbar.getByRole('button', { name: /JSON/i }), 34, 'Dashboard View JSON button');
+
+    // Edit mode keeps 34px controls
+    await dashToolbar.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expectHeight(dashToolbar.getByRole('button', { name: 'Save', exact: true }), 34, 'Dashboard Edit Save button');
+    await expectHeight(dashToolbar.getByRole('button', { name: 'Cancel', exact: true }), 34, 'Dashboard Edit Cancel button');
+    await expectHeight(dashToolbar.getByRole('button', { name: /Add panel$/i }), 34, 'Dashboard Edit Add Panel button');
+    await dashToolbar.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dashToolbar.getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
+
+    // Fullscreen mode keeps Card framing and 34px controls
+    await dashToolbar.getByRole('button', { name: 'Fullscreen' }).click();
+    await expect(dashToolbar.getByRole('button', { name: 'Exit Fullscreen (Esc)' })).toBeVisible();
+    await expect(dashToolbar).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(dashToolbar).toHaveCSS('border-top-color', 'rgb(229, 231, 235)');
+    await expectHeight(
+      dashToolbar.getByRole('button', { name: 'Exit Fullscreen (Esc)' }),
+      34,
+      'Dashboard Fullscreen Exit button',
+    );
+    await expectHeight(dashToolbar.getByRole('button', { name: 'Edit', exact: true }), 34, 'Dashboard Fullscreen Edit button');
+    await expectHeight(dashToolbar.getByRole('button', { name: 'Refresh' }), 34, 'Dashboard Fullscreen Refresh');
+    await expectHeight(
+      dashToolbar.getByTestId('variable-list').locator('.MuiInputBase-root').nth(0),
+      34,
+      'Dashboard Fullscreen TextVariable input',
+    );
+    await expectHeight(
+      dashToolbar.getByTestId('variable-list').locator('.MuiInputBase-root').nth(1),
+      34,
+      'Dashboard Fullscreen single-select ListVariable input',
+    );
+    await expectHeight(
+      dashToolbar.getByTestId('variable-list').locator('.MuiInputBase-root').nth(2),
+      34,
+      'Dashboard Fullscreen multi-select ListVariable input',
+    );
+    await expectHeight(
+      dashToolbar
+        .getByTestId('variable-list')
+        .locator('.MuiIconButton-root:not(.MuiAutocomplete-popupIndicator):not(.MuiAutocomplete-clearIndicator)')
+        .first(),
+      34,
+      'Dashboard Fullscreen Pin IconButton',
+    );
+
+    // Embed mode remains minimal without Card framing
+    await page.goto('/embed/projects/observability/dashboards/cluster-overview', { waitUntil: 'domcontentloaded' });
+    const embedToolbar = page.getByTestId('dashboard-toolbar');
+    await expect(embedToolbar).toBeVisible();
+    await expect(embedToolbar).toHaveCSS('border-top-width', '0px');
+    await expect(embedToolbar).toHaveCSS('border-radius', '0px');
   });
 });

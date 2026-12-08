@@ -138,7 +138,7 @@ export function DashboardDetailPanel({
 
       {displayedDashboard && (
         <Box
-          sx={{
+          sx={(theme) => ({
             flex: 1,
             minHeight: 0,
             // Fix upstream @perses-dev/dashboards@0.55.1 PanelActions layout bug where
@@ -152,18 +152,70 @@ export function DashboardDetailPanel({
               alignItems: 'center',
               background: 'transparent',
             },
-            // Avoid double outer/inner horizontal padding when App.tsx <main> already applies outer padding
-            ...(!isEmbed && !isFullscreen
+            // Standardize DashboardToolbar with Card framing and 34px control heights in
+            // both normal and fullscreen non-embed modes (purely via wrapper, no SDK patches).
+            ...(!isEmbed
               ? {
-                  '& [data-testid="dashboard-toolbar"] > .MuiBox-root': {
-                    px: 0,
+                  '& [data-testid="dashboard-toolbar"]': {
+                    backgroundColor: theme.palette.surface.bgSurface,
+                    border: `1px solid ${theme.palette.surface.borderSubtle}`,
+                    borderRadius: 1,
+                    boxShadow:
+                      theme.palette.mode === 'light' ? '0 1px 2px rgba(15, 23, 42, 0.04)' : 'none',
+                    overflow: 'hidden',
+                    mb: 1.5,
                   },
                   '& [data-testid="dashboard-toolbar"] > .MuiBox-root:first-of-type': {
-                    pt: 0,
+                    px: 2,
+                    py: 1.25,
                   },
-                  '& [data-testid="dashboard-toolbar"] + .MuiBox-root': {
-                    px: 0,
+                  '& [data-testid="dashboard-toolbar"] > .MuiBox-root:last-of-type': {
+                    px: 2,
+                    pb: 1.5,
                   },
+                  '& [data-testid="dashboard-toolbar"] [data-testid="variable-list"] .MuiAppBar-root.MuiPaper-elevation0':
+                    {
+                      border: 'none',
+                      boxShadow: 'none',
+                      backgroundColor: 'transparent',
+                    },
+                  '& [data-testid="dashboard-toolbar"] [data-testid="variable-list"] .MuiAppBar-root.MuiPaper-elevation4':
+                    {
+                      backgroundColor: theme.palette.surface.bgSurface,
+                    },
+                  '& [data-testid="dashboard-toolbar"] .MuiButton-root': {
+                    height: 34,
+                    minHeight: 34,
+                    paddingTop: '5px',
+                    paddingBottom: '5px',
+                  },
+                  '& [data-testid="dashboard-toolbar"] [data-testid="variable-list"] .MuiInputBase-root': {
+                    minHeight: 34,
+                  },
+                  '& [data-testid="dashboard-toolbar"] [data-testid="variable-list"] .MuiInputBase-root:not(.MuiAutocomplete-inputRoot)':
+                    {
+                      height: 34,
+                    },
+                  '& [data-testid="dashboard-toolbar"] [data-testid="variable-list"] .MuiInputBase-input': {
+                    paddingTop: '5px',
+                    paddingBottom: '5px',
+                  },
+                  '& [data-testid="dashboard-toolbar"] [data-testid="variable-list"] .MuiInputLabel-root:not(.MuiInputLabel-shrink)':
+                    {
+                      transform: 'translate(14px, 7px) scale(1)',
+                    },
+                  '& [data-testid="dashboard-toolbar"] [data-testid="variable-list"] .MuiIconButton-root:not(.MuiAutocomplete-popupIndicator):not(.MuiAutocomplete-clearIndicator)':
+                    {
+                      padding: '5px',
+                    },
+                  // Avoid double outer/inner horizontal padding on the panel grid when App.tsx <main> already applies outer padding
+                  ...(!isFullscreen
+                    ? {
+                        '& [data-testid="dashboard-toolbar"] + .MuiBox-root': {
+                          px: 0,
+                        },
+                      }
+                    : {}),
                 }
               : {}),
             // In embed mode:
@@ -186,7 +238,7 @@ export function DashboardDetailPanel({
                     },
                   }
                 : {}),
-          }}
+          })}
         >
           <ErrorBoundary FallbackComponent={ErrorAlert}>
             <ViewDashboard
