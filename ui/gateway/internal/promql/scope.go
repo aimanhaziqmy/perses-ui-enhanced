@@ -50,7 +50,7 @@ func ScopeQuery(expr string, namespaces []string) (string, error) {
 		return "", fmt.Errorf("build namespace matcher: %w", err)
 	}
 
-	parsed, err := parser.ParseExpr(trimmed)
+	parsed, err := parser.NewParser(parser.Options{}).ParseExpr(trimmed)
 	if err != nil {
 		return "", fmt.Errorf("invalid PromQL expression: %w", err)
 	}
@@ -80,7 +80,7 @@ func ScopeMatchSelector(selector string, namespaces []string) (string, error) {
 		return "", fmt.Errorf("build namespace matcher: %w", err)
 	}
 
-	matchers, err := parser.ParseMetricSelector(trimmed)
+	matchers, err := parser.NewParser(parser.Options{}).ParseMetricSelector(trimmed)
 	if err != nil {
 		return "", fmt.Errorf("invalid match[] selector: %w", err)
 	}

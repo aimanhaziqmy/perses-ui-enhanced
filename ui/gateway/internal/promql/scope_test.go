@@ -121,7 +121,7 @@ func TestScopeQueryAdversarialAndValidCases(t *testing.T) {
 				t.Fatalf("unexpected error for %q: %v", tc.expr, err)
 			}
 			// Verify rewritten output is still valid PromQL and EVERY VectorSelector carries the namespace matcher.
-			parsed, parseErr := parser.ParseExpr(got)
+			parsed, parseErr := parser.NewParser(parser.Options{}).ParseExpr(got)
 			if parseErr != nil {
 				t.Fatalf("rewritten PromQL %q failed to re-parse: %v", got, parseErr)
 			}

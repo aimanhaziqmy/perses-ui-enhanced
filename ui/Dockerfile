@@ -9,7 +9,7 @@ COPY public ./public
 COPY src ./src
 RUN npm run build && find /app/dist -name '*.js.map' -delete
 
-FROM golang:1.24.4-alpine AS bff-builder
+FROM golang:1.27.4-alpine AS bff-builder
 WORKDIR /src
 
 COPY gateway/go.mod gateway/go.sum ./
