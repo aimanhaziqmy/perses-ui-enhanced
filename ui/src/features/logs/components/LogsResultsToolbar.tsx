@@ -119,12 +119,12 @@ export function LogsResultsToolbar({
     <Box
       sx={{
         flexShrink: 0,
-        px: 2,
-        py: 1,
+        px: isFullscreen ? { xs: 1.25, md: 2 } : 2,
+        py: isFullscreen ? { xs: 0.75, md: 1 } : 1,
         borderBottom: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
         display: 'flex',
         flexWrap: 'wrap',
-        gap: 1.5,
+        gap: isFullscreen ? { xs: 0.75, md: 1.5 } : 1.5,
         alignItems: 'center',
         justifyContent: 'space-between',
       }}

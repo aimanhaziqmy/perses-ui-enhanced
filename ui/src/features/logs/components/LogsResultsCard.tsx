@@ -154,7 +154,13 @@ export function LogsResultsCard(props: LogsResultsCardProps) {
   } = props;
 
   return (
-    <Card sx={isFullscreen ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : undefined}>
+    <Card
+      sx={
+        isFullscreen
+          ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }
+          : undefined
+      }
+    >
       <LogsResultsToolbar
         fieldsSidebarOpen={fieldsSidebarOpen}
         onToggleFieldsSidebar={onToggleFieldsSidebar}
@@ -217,7 +223,16 @@ export function LogsResultsCard(props: LogsResultsCardProps) {
           onIncludeFilter={onIncludeFilter}
           onExcludeFilter={onExcludeFilter}
         />
-        <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        <Box
+          sx={{
+            flex: 1,
+            minWidth: 0,
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            ...(isFullscreen ? { overflow: 'hidden' } : {}),
+          }}
+        >
           <LogsStreamViews
             liveMode={liveMode}
             liveOrder={liveOrder}

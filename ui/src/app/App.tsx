@@ -233,7 +233,13 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
   const logsInitialQuery = searchParams.get('query') || '*';
 
   return (
-    <Box sx={{ minHeight: '100vh', display: 'flex', bgcolor: theme.palette.surface.bgCanvas }}>
+    <Box
+      sx={{
+        ...(isFullscreen ? { height: '100vh', overflow: 'hidden' } : { minHeight: '100vh' }),
+        display: 'flex',
+        bgcolor: theme.palette.surface.bgCanvas,
+      }}
+    >
       {!hideChrome && (
         <Box
           component="nav"
@@ -280,7 +286,16 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
         </Drawer>
       )}
 
-      <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <Box
+        sx={{
+          flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          ...(isFullscreen ? { overflow: 'hidden' } : {}),
+        }}
+      >
         {!hideChrome && (
           <AppHeader
             activeKey={activeKey}
@@ -304,11 +319,11 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
             minHeight: 0,
             display: 'flex',
             flexDirection: 'column',
-            ...(isFullscreen ? { height: '100vh' } : {}),
+            ...(isFullscreen ? { height: '100vh', overflow: 'hidden' } : {}),
           }}
         >
           {isNamespaceScoped && userWorkspaces.length === 0 && (
-            <Alert severity="warning" sx={{ mb: 1.5 }}>
+            <Alert severity="warning" sx={{ mb: 1.5, flexShrink: 0 }}>
               No Kubernetes workspace namespace is assigned to account <strong>{currentUsername}</strong> yet. Metrics and
               logs are restricted until a workspace membership is granted.
             </Alert>

@@ -426,6 +426,7 @@ export function LogsExplorerView({
 
       {(!isFullscreen || showQueryBarInFullscreen) && (
         <LogsToolbarCard
+          isFullscreen={isFullscreen}
           tabs={tabs}
           activeTab={activeTab}
           editingTabId={editingTabId}

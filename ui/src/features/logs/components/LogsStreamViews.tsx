@@ -92,7 +92,12 @@ export function LogsStreamViews({
 
   if (!liveMode && loadingLogs) {
     return (
-      <Stack alignItems="center" justifyContent="center" spacing={1} sx={{ py: 8 }}>
+      <Stack
+        alignItems="center"
+        justifyContent="center"
+        spacing={1}
+        sx={{ py: 8, ...(isFullscreen ? { flex: 1, minHeight: 0 } : {}) }}
+      >
         <CircularProgress size={26} />
         <Typography variant="caption" color="text.secondary">
           Streaming LogsQL records from {activeTargetName}...
@@ -103,7 +108,7 @@ export function LogsStreamViews({
 
   if (entries.length === 0) {
     return (
-      <Box sx={{ p: 4, textAlign: 'center' }}>
+      <Box sx={{ p: 4, textAlign: 'center', ...(isFullscreen ? { flex: 1, minHeight: 0, overflowY: 'auto' } : {}) }}>
         <Typography variant="body2" color="text.secondary">
           {liveMode ? (
             `Waiting for live logs matching "${effectiveQuery}"...`
@@ -122,12 +127,13 @@ export function LogsStreamViews({
       <Box
         sx={{
           position: 'relative',
-          ...(isFullscreen ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : {}),
+          ...(isFullscreen ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' } : {}),
         }}
       >
         <Box
           ref={liveScrollContainerRef}
           onScroll={onLiveScroll}
+          data-testid="logs-live-scroll"
           sx={{
             ...(isFullscreen ? { flex: 1, minHeight: 0 } : { height: 560 }),
             overflowY: 'auto',
@@ -283,9 +289,11 @@ export function LogsStreamViews({
       <TableContainer
         ref={logsTableWindow.containerRef}
         onScroll={logsTableWindow.onScroll}
+        data-testid="logs-stream-scroll"
         sx={{
           ...(isFullscreen ? { flex: 1, minHeight: 0, maxHeight: 'none' } : { maxHeight: 580 }),
           flex: 1,
+          overflowY: 'auto',
           overflowX: 'hidden',
         }}
       >
@@ -429,9 +437,11 @@ export function LogsStreamViews({
       onScroll={logsTableWindow.onScroll}
       tabIndex={0}
       aria-label="Log records table"
+      data-testid="logs-stream-scroll"
       sx={{
         ...(isFullscreen ? { flex: 1, minHeight: 0, maxHeight: 'none' } : { maxHeight: 580 }),
         flex: 1,
+        overflowY: 'auto',
         overflowX: 'auto',
       }}
     >

@@ -1835,6 +1835,44 @@ test.describe('Phase 4 UI Consistency, Accessibility & Theme Guardrails', () => 
       expect(stickyMetrics.scrollWidth, `${vp.name}: sticky scrollWidth <= clientWidth`).toBeLessThanOrEqual(
         stickyMetrics.clientWidth,
       );
+
+      // Verify tall dashboard still scrolls inside DashboardApp in Fullscreen without outer window scroll
+      await page.getByTestId('dashboard-toolbar').getByRole('button', { name: 'Fullscreen' }).click();
+      await expect(page.getByTestId('dashboard-toolbar').getByRole('button', { name: 'Exit Fullscreen (Esc)' })).toBeVisible();
+      const fsDashMetrics = await page.evaluate(() => {
+        const outerScrollHeight = document.documentElement.scrollHeight;
+        const outerClientHeight = document.documentElement.clientHeight;
+        const candidates = Array.from(document.querySelectorAll('div')).filter(
+          (el) => el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === 'auto',
+        );
+        const dashScroller = candidates.find((el) => el.querySelector('[data-testid="dashboard-toolbar"]'));
+        let innerScrollHeight = 0;
+        let innerClientHeight = 0;
+        let innerScrollTop = 0;
+        if (dashScroller) {
+          innerScrollHeight = dashScroller.scrollHeight;
+          innerClientHeight = dashScroller.clientHeight;
+          dashScroller.scrollTop = 200;
+          innerScrollTop = dashScroller.scrollTop;
+        }
+        return {
+          outerScrollHeight,
+          outerClientHeight,
+          windowScrollY: window.scrollY,
+          innerScrollHeight,
+          innerClientHeight,
+          innerScrollTop,
+        };
+      });
+      expect(fsDashMetrics.outerScrollHeight, `${vp.name}: fullscreen outer scrollHeight <= clientHeight`).toBeLessThanOrEqual(
+        fsDashMetrics.outerClientHeight,
+      );
+      expect(fsDashMetrics.windowScrollY, `${vp.name}: fullscreen window.scrollY === 0`).toBe(0);
+      expect(fsDashMetrics.innerScrollHeight, `${vp.name}: fullscreen dashboard inner scrollable`).toBeGreaterThan(
+        fsDashMetrics.innerClientHeight,
+      );
+      expect(fsDashMetrics.innerScrollTop, `${vp.name}: fullscreen dashboard inner scrollTop > 0`).toBeGreaterThan(0);
+      await page.getByTestId('dashboard-toolbar').getByRole('button', { name: 'Exit Fullscreen (Esc)' }).click();
     }
   });
 });

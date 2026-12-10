@@ -150,7 +150,14 @@ export function DashboardDetailPanel({
           sx={(theme) => ({
             flex: 1,
             minHeight: 0,
-            ...(isFullscreen && !isEmbed ? { p: { xs: 1.5, md: 2 } } : {}),
+            ...(isFullscreen
+              ? {
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflow: 'hidden',
+                  ...(!isEmbed ? { p: { xs: 1.5, md: 2 } } : {}),
+                }
+              : {}),
             // Fix upstream @perses-dev/dashboards@0.55.1 PanelActions layout bug where
             // hovering sets --panel-hover: block and OverflowMenu renders a block Box
             // with background.default, forcing a line break inside the panel header.

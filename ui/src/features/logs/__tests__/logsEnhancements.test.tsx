@@ -1,4 +1,5 @@
 import { ThemeProvider } from '@mui/material/styles';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Virtualizer } from '@tanstack/react-virtual';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -9,6 +10,7 @@ import { createAppTheme } from '@/theme/appTheme';
 import { formatHistogramTooltipRange } from '../LogsHistogramChart';
 import type { NormalizedLogEntry } from '../api/logDatasource';
 import { LogsResultsToolbar, type LogsResultsToolbarProps } from '../components/LogsResultsToolbar';
+import { LogsFieldsSidebar } from '../components/LogsFieldsSidebar';
 import { LogsStreamViews, type LogsStreamViewsProps } from '../components/LogsStreamViews';
 import { LogsToolbarCard, type LogsToolbarCardProps } from '../components/LogsToolbarCard';
 import {
@@ -216,6 +218,59 @@ describe('LogsStreamViews live floating resume button', () => {
   it('renders Jump to Latest (+3 new) in newest-first mode and Resume Live Scroll in oldest-first mode', () => {
     expect(renderStreamViews({ liveOrder: 'newest-first', queuedCount: 3 })).toContain('Jump to Latest (+3 new)');
     expect(renderStreamViews({ liveOrder: 'oldest-first', queuedCount: 0 })).toContain('Resume Live Scroll');
+  });
+
+  it('renders dedicated inner scroll containers for live, original, table, and fields sidebar', () => {
+    const liveHtml = renderStreamViews({ liveMode: true, isFullscreen: true });
+    expect(liveHtml).toContain('data-testid="logs-live-scroll"');
+
+    const originalHtml = renderStreamViews({
+      liveMode: false,
+      displayMode: 'original',
+      isFullscreen: true,
+      pagedEntries: [makeEntry('e1', 'line 1')],
+    });
+    expect(originalHtml).toContain('data-testid="logs-stream-scroll"');
+
+    const tableHtml = renderStreamViews({
+      liveMode: false,
+      displayMode: 'table',
+      isFullscreen: true,
+      pagedEntries: [makeEntry('e1', 'line 1')],
+    });
+    expect(tableHtml).toContain('data-testid="logs-stream-scroll"');
+
+    const theme = createAppTheme('dark');
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const sidebarHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(
+          ThemeProvider,
+          { theme },
+          createElement(LogsFieldsSidebar, {
+            open: true,
+            isFullscreen: true,
+            onToggleOpen: vi.fn(),
+            coreFields: [{ name: 'level', hits: 10, batchCount: 10, isCore: true }],
+            contextFields: [{ name: 'service.name', hits: 10, batchCount: 10, isCore: false }],
+            entries: [makeEntry('e1', 'line 1')],
+            activeTarget: null,
+            targetKey: 'global::vlogs',
+            effectiveQuery: '*',
+            startIso: '2026-11-18T09:00:00.000Z',
+            endIso: '2026-11-18T10:00:00.000Z',
+            executedNonce: 1,
+            selectedColumns: ['_msg'],
+            onToggleColumn: vi.fn(),
+            onIncludeFilter: vi.fn(),
+            onExcludeFilter: vi.fn(),
+          }),
+        ),
+      ),
+    );
+    expect(sidebarHtml).toContain('data-testid="logs-fields-scroll"');
   });
 });
 

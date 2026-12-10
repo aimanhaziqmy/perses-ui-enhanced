@@ -104,6 +104,7 @@ export interface LogsToolbarCardProps {
   showChart: boolean;
   onToggleShowChart: () => void;
   onZoomToBucket: (bucket: { timestamp: string; endTimestamp: string }) => void;
+  isFullscreen?: boolean;
 }
 
 export function LogsToolbarCard({
@@ -156,6 +157,7 @@ export function LogsToolbarCard({
   showChart,
   onToggleShowChart,
   onZoomToBucket,
+  isFullscreen = false,
 }: LogsToolbarCardProps) {
   const muiTheme = useTheme();
   const customRangeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -175,7 +177,13 @@ export function LogsToolbarCard({
   };
 
   return (
-    <Card sx={{ flexShrink: 0 }}>
+    <Card
+      sx={
+        isFullscreen
+          ? { flexShrink: 0, maxHeight: { xs: '30vh', md: '42vh' }, overflowY: 'auto' }
+          : { flexShrink: 0 }
+      }
+    >
       <Box
         sx={{
           px: 2,

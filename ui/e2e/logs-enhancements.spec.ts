@@ -1,6 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
 
-async function installLogsMocks(page: Page) {
+async function installLogsMocks(
+  page: Page,
+  options: { entryCount?: number; fieldCount?: number; liveCount?: number } = {},
+) {
+  const entryCount = options.entryCount ?? 25;
+  const fieldCount = options.fieldCount ?? 1;
+  const liveInitialCount = options.liveCount ?? 20;
+
   await page.addInitScript(() => {
     window.sessionStorage.setItem('perses-current-user', 'admin');
     window.localStorage.setItem('perses-theme-mode', 'light');
@@ -9,8 +16,8 @@ async function installLogsMocks(page: Page) {
     window.localStorage.removeItem('perses_logs_query_history_v1');
   });
 
-  const baseMs = Date.now() - 120_000;
-  const staticLogs = Array.from({ length: 25 }, (_, i) => ({
+  const baseMs = Date.now() - Math.max(120_000, entryCount * 1000);
+  const staticLogs = Array.from({ length: entryCount }, (_, i) => ({
     _time: new Date(baseMs + i * 1000).toISOString(),
     _msg: `static-log-${i + 1}`,
     _stream: '{kubernetes.pod_namespace="payments-prod",kubernetes.container_name="checkout-api"}',
@@ -103,8 +110,8 @@ async function installLogsMocks(page: Page) {
         const now = Date.now();
         let batch: typeof staticLogs = [];
         if (livePollCount === 1) {
-          batch = Array.from({ length: 20 }, (_, i) => ({
-            _time: new Date(now - (25_000 - i * 500)).toISOString(),
+          batch = Array.from({ length: liveInitialCount }, (_, i) => ({
+            _time: new Date(now - ((liveInitialCount + 5) * 500 - i * 500)).toISOString(),
             _msg: `live-msg-${i + 1}`,
             _stream: '{kubernetes.pod_namespace="payments-prod",kubernetes.container_name="checkout-api"}',
             level: 'info',
@@ -161,10 +168,14 @@ async function installLogsMocks(page: Page) {
     }
 
     if (pathname.endsWith('/select/logsql/hits')) {
-      return json({ hits: [{ timestamps: [new Date(baseMs).toISOString()], values: [25] }] });
+      return json({ hits: [{ timestamps: [new Date(baseMs).toISOString()], values: [entryCount] }] });
     }
     if (pathname.endsWith('/select/logsql/field_names')) {
-      return json({ values: [{ value: 'level', hits: 25 }] });
+      const extraFields = Array.from({ length: Math.max(0, fieldCount - 1) }, (_, idx) => ({
+        value: `discovered_field_${String(idx + 1).padStart(2, '0')}`,
+        hits: Math.max(1, entryCount - idx),
+      }));
+      return json({ values: [{ value: 'level', hits: entryCount }, ...extraFields] });
     }
     if (pathname.endsWith('/select/logsql/field_values')) {
       return json({ values: [{ value: 'info', hits: 20 }] });
@@ -352,5 +363,254 @@ test.describe('Logs Explorer enhancements', () => {
     await oldestToggle.click();
     await expect(oldestToggle).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByText('Live Tail · 23 / 2,000 FIFO')).toBeVisible();
+  });
+
+  test('fullscreen locks viewport to 100vh and scrolls Fields sidebar and Log stream independently across all modes', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await installLogsMocks(page, { entryCount: 65, fieldCount: 45, liveCount: 65 });
+
+    const pageErrors: string[] = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+
+    await page.goto('/explore/logs', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByText('static-log-65')).toBeVisible();
+    await expect(page.getByText('discovered_field_44')).toBeVisible();
+
+    // Normal mode: Fields sidebar caps height and scrolls internally alongside log stream
+    const normalFieldsScroll = await page.getByTestId('logs-fields-scroll').evaluate((el) => {
+      el.scrollTop = 180;
+      return {
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        scrollTop: el.scrollTop,
+      };
+    });
+    expect(normalFieldsScroll.scrollHeight).toBeGreaterThan(normalFieldsScroll.clientHeight);
+    expect(normalFieldsScroll.scrollTop).toBeGreaterThan(0);
+
+    const normalStreamBox = await page.getByTestId('logs-stream-scroll').boundingBox();
+    expect(normalStreamBox).not.toBeNull();
+    await page.mouse.move(normalStreamBox!.x + 120, normalStreamBox!.y + 120);
+    await page.mouse.wheel(0, 240);
+    await expect.poll(() => page.getByTestId('logs-stream-scroll').evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+
+    // Enter Fullscreen
+    await page.getByRole('button', { name: 'Expand to fullscreen' }).click();
+    const exitFsBtn = page.getByRole('button', { name: 'Exit fullscreen' });
+    await expect(exitFsBtn).toBeVisible();
+
+    const assertInnerScrollLocked = async (streamTestId: 'logs-stream-scroll' | 'logs-live-scroll', expectPagination: boolean) => {
+      const docMetrics = await page.evaluate(() => ({
+        scrollHeight: document.documentElement.scrollHeight,
+        clientHeight: document.documentElement.clientHeight,
+        scrollY: window.scrollY,
+      }));
+      expect(docMetrics.scrollHeight).toBeLessThanOrEqual(docMetrics.clientHeight);
+      expect(docMetrics.scrollY).toBe(0);
+
+      const exitBox = await exitFsBtn.boundingBox();
+      expect(exitBox).not.toBeNull();
+      expect(exitBox!.y).toBeGreaterThanOrEqual(0);
+      expect(exitBox!.y + exitBox!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+
+      if (expectPagination) {
+        const rowsLabel = page.getByText('Rows per page:');
+        await expect(rowsLabel).toBeVisible();
+        const rowsBox = await rowsLabel.boundingBox();
+        expect(rowsBox).not.toBeNull();
+        expect(rowsBox!.y + rowsBox!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+      }
+
+      const fieldsScroll = await page.getByTestId('logs-fields-scroll').evaluate((el) => {
+        el.scrollTop = 0;
+        el.scrollTop = 220;
+        el.dispatchEvent(new Event('scroll', { bubbles: true }));
+        return {
+          scrollHeight: el.scrollHeight,
+          clientHeight: el.clientHeight,
+          scrollTop: el.scrollTop,
+          windowScrollY: window.scrollY,
+        };
+      });
+      expect(fieldsScroll.scrollHeight).toBeGreaterThan(fieldsScroll.clientHeight);
+      expect(fieldsScroll.scrollTop).toBeGreaterThan(0);
+      expect(fieldsScroll.windowScrollY).toBe(0);
+
+      const streamScroll = await page.getByTestId(streamTestId).evaluate((el) => {
+        el.scrollTop = 0;
+        el.scrollTop = 240;
+        el.dispatchEvent(new Event('scroll', { bubbles: true }));
+        return {
+          scrollHeight: el.scrollHeight,
+          clientHeight: el.clientHeight,
+          scrollTop: el.scrollTop,
+          windowScrollY: window.scrollY,
+        };
+      });
+      expect(streamScroll.scrollHeight).toBeGreaterThan(streamScroll.clientHeight);
+      expect(streamScroll.scrollTop).toBeGreaterThan(0);
+      expect(streamScroll.windowScrollY).toBe(0);
+
+      // Toolbar stays pinned at top after inner scrolling
+      const exitBoxAfter = await exitFsBtn.boundingBox();
+      expect(exitBoxAfter).not.toBeNull();
+      expect(exitBoxAfter!.y).toBeGreaterThanOrEqual(0);
+    };
+
+    const assertMouseWheelScrollsInner = async (testId: 'logs-fields-scroll' | 'logs-stream-scroll' | 'logs-live-scroll') => {
+      const box = await page.getByTestId(testId).boundingBox();
+      expect(box).not.toBeNull();
+      await page.getByTestId(testId).evaluate((el) => {
+        el.scrollTop = 0;
+        el.dispatchEvent(new Event('scroll', { bubbles: true }));
+      });
+      // Keep pointer within headless Chromium's 800x600 fullscreen compositor bounds
+      await page.mouse.move(Math.min(box!.x + 120, 760), Math.min(box!.y + 120, 560));
+      await page.mouse.wheel(0, 240);
+      await expect.poll(() => page.getByTestId(testId).evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+    };
+
+    // 1. Query Original mode (query bar hidden) + real mouse wheel + virtualized bottom row check
+    await assertInnerScrollLocked('logs-stream-scroll', true);
+    await assertMouseWheelScrollsInner('logs-fields-scroll');
+    await assertMouseWheelScrollsInner('logs-stream-scroll');
+
+    // Scroll stream to bottom and verify virtualized page-0 last row (static-log-36 of 1-30) renders
+    await page.getByTestId('logs-stream-scroll').evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      el.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    await expect(page.getByText('static-log-36', { exact: true })).toBeVisible();
+
+    // Expanding a field row in Fields sidebar stays locked inside 100vh
+    await page.getByTestId('logs-fields-scroll').evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await page.getByTestId('logs-fields-scroll').getByText('level', { exact: true }).click();
+    await expect(page.getByTestId('logs-fields-scroll').getByText('info', { exact: true })).toBeVisible();
+    await assertInnerScrollLocked('logs-stream-scroll', true);
+
+    // 2. Query Original mode with Show query bar open
+    await page.getByRole('button', { name: 'Show query bar' }).click();
+    await expect(page.getByPlaceholder(/Enter LogsQL query/)).toBeVisible();
+    await assertInnerScrollLocked('logs-stream-scroll', true);
+
+    // 3. Query Table mode with Show query bar open
+    await page.getByRole('button', { name: 'Table', exact: true }).click();
+    await expect(page.getByLabel('Log records table')).toBeVisible();
+    await assertInnerScrollLocked('logs-stream-scroll', true);
+    await assertMouseWheelScrollsInner('logs-stream-scroll');
+
+    // 4. Query Table mode with query bar hidden
+    await page.getByRole('button', { name: 'Hide query bar' }).click();
+    await expect(page.getByPlaceholder(/Enter LogsQL query/)).toHaveCount(0);
+    await assertInnerScrollLocked('logs-stream-scroll', true);
+
+    // 5. Live Tail mode with Show query bar open and hidden
+    await page.getByRole('button', { name: 'Show query bar' }).click();
+    await expect(page.getByPlaceholder(/Enter LogsQL query/)).toBeVisible();
+    await page.getByRole('button', { name: 'Live', exact: true }).click();
+    await expect(page.getByText('live-msg-65')).toBeVisible();
+    await assertInnerScrollLocked('logs-live-scroll', false);
+    await assertMouseWheelScrollsInner('logs-live-scroll');
+
+    await page.getByRole('button', { name: 'Hide query bar' }).click();
+    await expect(page.getByPlaceholder(/Enter LogsQL query/)).toHaveCount(0);
+    await assertInnerScrollLocked('logs-live-scroll', false);
+
+    // 6. Short viewport with Show query bar open (exit fullscreen to resize, then re-enter fullscreen)
+    await exitFsBtn.click();
+    await page.getByRole('button', { name: 'Live (ON)' }).click();
+    await page.setViewportSize({ width: 1280, height: 640 });
+    await page.getByRole('button', { name: 'Expand to fullscreen' }).click();
+    await expect(exitFsBtn).toBeVisible();
+    await page.getByRole('button', { name: 'Show query bar' }).click();
+    await expect(page.getByPlaceholder(/Enter LogsQL query/)).toBeVisible();
+    await assertInnerScrollLocked('logs-stream-scroll', true);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('mobile 390x844 fullscreen keeps Fields sidebar, Log stream, and pagination usable and scrollable', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await installLogsMocks(page, { entryCount: 65, fieldCount: 45, liveCount: 65 });
+
+    const pageErrors: string[] = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+
+    await page.goto('/explore/logs', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByText('static-log-65')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Expand to fullscreen' }).click();
+    const exitFsBtn = page.getByRole('button', { name: 'Exit fullscreen' });
+    await expect(exitFsBtn).toBeVisible();
+
+    const assertMobileFullscreen = async (
+      label: string,
+      streamTestId: 'logs-stream-scroll' | 'logs-live-scroll',
+      expectPagination: boolean,
+    ) => {
+      const docMetrics = await page.evaluate(() => ({
+        scrollHeight: document.documentElement.scrollHeight,
+        clientHeight: document.documentElement.clientHeight,
+        scrollY: window.scrollY,
+      }));
+      expect(docMetrics.scrollHeight, `${label}: doc scrollHeight <= clientHeight`).toBeLessThanOrEqual(
+        docMetrics.clientHeight,
+      );
+      expect(docMetrics.scrollY, `${label}: window.scrollY === 0`).toBe(0);
+
+      const fieldsMetrics = await page.getByTestId('logs-fields-scroll').evaluate((el) => {
+        el.scrollTop = 100;
+        return {
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+          scrollTop: el.scrollTop,
+        };
+      });
+      expect(fieldsMetrics.clientHeight, `${label}: fields clientHeight >= 36`).toBeGreaterThanOrEqual(36);
+      expect(fieldsMetrics.scrollHeight, `${label}: fields scrollable`).toBeGreaterThan(fieldsMetrics.clientHeight);
+      expect(fieldsMetrics.scrollTop, `${label}: fields scrollTop > 0`).toBeGreaterThan(0);
+
+      const streamMetrics = await page.getByTestId(streamTestId).evaluate((el) => {
+        el.scrollTop = 120;
+        return {
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+          scrollTop: el.scrollTop,
+        };
+      });
+      expect(streamMetrics.clientHeight, `${label}: stream clientHeight >= 90`).toBeGreaterThanOrEqual(90);
+      expect(streamMetrics.scrollHeight, `${label}: stream scrollable`).toBeGreaterThan(streamMetrics.clientHeight);
+      expect(streamMetrics.scrollTop, `${label}: stream scrollTop > 0`).toBeGreaterThan(0);
+
+      if (expectPagination) {
+        const rowsLabel = page.getByText('Rows per page:');
+        await expect(rowsLabel, `${label}: pagination visible`).toBeVisible();
+        const box = await rowsLabel.boundingBox();
+        expect(box, `${label}: pagination boundingBox`).not.toBeNull();
+        expect(box!.y + box!.height, `${label}: pagination inside viewport`).toBeLessThanOrEqual(844);
+      }
+    };
+
+    await assertMobileFullscreen('mobile-original-hidden', 'logs-stream-scroll', true);
+
+    await page.getByRole('button', { name: 'Show query bar' }).click();
+    await expect(page.getByPlaceholder(/Enter LogsQL query/)).toBeVisible();
+    await assertMobileFullscreen('mobile-original-querybar', 'logs-stream-scroll', true);
+
+    await page.getByRole('button', { name: 'Table', exact: true }).click();
+    await assertMobileFullscreen('mobile-table-querybar', 'logs-stream-scroll', true);
+
+    await page.getByRole('button', { name: 'Live', exact: true }).click();
+    await expect(page.getByText('live-msg-65')).toBeVisible();
+    await assertMobileFullscreen('mobile-live-querybar', 'logs-live-scroll', false);
+
+    expect(pageErrors).toEqual([]);
   });
 });

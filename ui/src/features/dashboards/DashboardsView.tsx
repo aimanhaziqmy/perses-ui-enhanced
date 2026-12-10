@@ -366,9 +366,19 @@ export function DashboardsView({
   };
 
   return (
-    <Stack spacing={1.75} sx={{ height: '100%' }}>
+    <Stack
+      spacing={1.75}
+      sx={{
+        height: '100%',
+        ...(isFullscreen
+          ? viewMode === 'detail'
+            ? { minHeight: 0, overflow: 'hidden' }
+            : { minHeight: 0, overflowY: 'auto' }
+          : {}),
+      }}
+    >
       {feedback && (
-        <Alert severity={feedback.kind} onClose={() => setFeedback(null)}>
+        <Alert severity={feedback.kind} onClose={() => setFeedback(null)} sx={{ flexShrink: 0 }}>
           {feedback.text}
         </Alert>
       )}

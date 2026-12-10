@@ -346,13 +346,15 @@ export function LogsFieldsSidebar({
       sx={{
         width: { xs: '100%', md: 272 },
         flexShrink: 0,
+        minHeight: 0,
+        overflow: 'hidden',
         borderRight: { md: `1px solid ${theme.palette.surface.borderSubtle}` },
         borderBottom: { xs: `1px solid ${theme.palette.surface.borderSubtle}`, md: 'none' },
         bgcolor: theme.palette.surface.bgSurface,
         display: 'flex',
         flexDirection: 'column',
-        maxHeight: isFullscreen ? { xs: 240, md: 'none' } : { xs: 320, md: 580 },
-        ...(isFullscreen ? { height: { md: '100%' }, minHeight: 0 } : {}),
+        maxHeight: isFullscreen ? { xs: 'min(220px, 44%)', md: 'none' } : { xs: 320, md: 580 },
+        ...(isFullscreen ? { height: { md: '100%' } } : {}),
       }}
     >
       <Stack
@@ -360,8 +362,9 @@ export function LogsFieldsSidebar({
         alignItems="center"
         justifyContent="space-between"
         sx={{
+          flexShrink: 0,
           px: 1.25,
-          py: 0.9,
+          py: isFullscreen ? { xs: 0.5, md: 0.9 } : 0.9,
           borderBottom: `1px solid ${theme.palette.surface.borderSubtle}`,
           bgcolor: theme.palette.surface.bgSubtle,
         }}
@@ -385,7 +388,13 @@ export function LogsFieldsSidebar({
         </Tooltip>
       </Stack>
 
-      <Box sx={{ p: 1, borderBottom: `1px solid ${theme.palette.surface.borderSubtle}` }}>
+      <Box
+        sx={{
+          flexShrink: 0,
+          p: isFullscreen ? { xs: 0.6, md: 1 } : 1,
+          borderBottom: `1px solid ${theme.palette.surface.borderSubtle}`,
+        }}
+      >
         <TextField
           fullWidth
           size="small"
@@ -403,7 +412,7 @@ export function LogsFieldsSidebar({
         />
       </Box>
 
-      <Box sx={{ flex: 1, overflowY: 'auto', p: 0.75 }}>
+      <Box data-testid="logs-fields-scroll" sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 0.75 }}>
         {filteredCore.length > 0 && (
           <Box sx={{ mb: 1 }}>
             <Typography
