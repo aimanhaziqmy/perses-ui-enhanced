@@ -7,6 +7,7 @@ import {
   FormControl,
   IconButton,
   MenuItem,
+  Popover,
   Select,
   Stack,
   Tab,
@@ -18,12 +19,14 @@ import {
   Typography,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
+import CalendarRange from 'mdi-material-ui/CalendarRange';
 import Close from 'mdi-material-ui/Close';
 import History from 'mdi-material-ui/History';
 import LockOutline from 'mdi-material-ui/LockOutline';
 import PencilOutline from 'mdi-material-ui/PencilOutline';
 import Plus from 'mdi-material-ui/Plus';
 import Tune from 'mdi-material-ui/Tune';
+import { useRef, useState } from 'react';
 
 import { VictoriaLogsBrandIcon } from '@/components/ui/BrandIcons';
 import { type DatasourceTarget, datasourceTargetKey } from '@/lib/api/datasources';
@@ -43,6 +46,9 @@ import {
   TIME_RANGES,
   formatCompactTs,
   formatFullTs,
+  formatRangeLabel,
+  toDatetimeLocalValue,
+  validateCustomTimeRange,
 } from '../logsExplorerHelpers';
 
 export interface LogsToolbarCardProps {
@@ -71,6 +77,7 @@ export interface LogsToolbarCardProps {
   onOpenCreatePreset: () => void;
   onOpenManagePresets: () => void;
   onSelectTimeRange: (minutes: number) => void;
+  onApplyCustomRange: (startIso: string, endIso: string) => void;
   useUtc: boolean;
   onChangeUseUtc: (utc: boolean) => void;
   onClearCustomZoom: () => void;
@@ -125,6 +132,7 @@ export function LogsToolbarCard({
   onOpenCreatePreset,
   onOpenManagePresets,
   onSelectTimeRange,
+  onApplyCustomRange,
   useUtc,
   onChangeUseUtc,
   onClearCustomZoom,
@@ -150,9 +158,24 @@ export function LogsToolbarCard({
   onZoomToBucket,
 }: LogsToolbarCardProps) {
   const muiTheme = useTheme();
+  const customRangeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [customRangeAnchorEl, setCustomRangeAnchorEl] = useState<HTMLElement | null>(null);
+  const [draftStartLocal, setDraftStartLocal] = useState<string>('');
+  const [draftEndLocal, setDraftEndLocal] = useState<string>('');
+
+  const hasCustomRange = Boolean(activeTab.customStartIso && activeTab.customEndIso);
+  const isPresetRange = TIME_RANGES.some((r) => r.minutes === activeTab.rangeMinutes);
+  const timeRangeSelectValue: string | number = hasCustomRange ? '__custom__' : activeTab.rangeMinutes;
+  const customValidation = validateCustomTimeRange(draftStartLocal, draftEndLocal, useUtc);
+
+  const openCustomRangePopover = (anchor?: HTMLElement | null) => {
+    setDraftStartLocal(toDatetimeLocalValue(activeTab.customStartIso ?? startDate, useUtc));
+    setDraftEndLocal(toDatetimeLocalValue(activeTab.customEndIso ?? endDate, useUtc));
+    setCustomRangeAnchorEl(anchor ?? customRangeBtnRef.current);
+  };
 
   return (
-    <Card>
+    <Card sx={{ flexShrink: 0 }}>
       <Box
         sx={{
           px: 2,
@@ -351,10 +374,11 @@ export function LogsToolbarCard({
         </Stack>
 
         {/* Search Query Input Bar */}
-        <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25} alignItems={{ xs: 'stretch', md: 'center' }}>
+        <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25} alignItems={{ xs: 'stretch', md: 'center' }} flexWrap="wrap" useFlexGap>
           <Box
             sx={{
-              flex: 1,
+              flex: '1 1 280px',
+              minWidth: { md: 240 },
               height: 34,
               display: 'flex',
               alignItems: 'center',
@@ -400,16 +424,107 @@ export function LogsToolbarCard({
           <FormControl size="small" sx={{ minWidth: 160 }}>
             <Select
               SelectDisplayProps={{ 'aria-label': 'Time range' }}
-              value={activeTab.rangeMinutes}
-              onChange={(e) => onSelectTimeRange(Number(e.target.value))}
+              value={timeRangeSelectValue}
+              onChange={(e) => {
+                const rawVal = e.target.value;
+                if (rawVal === '__custom__') {
+                  openCustomRangePopover(customRangeBtnRef.current);
+                  return;
+                }
+                onSelectTimeRange(Number(rawVal));
+              }}
             >
               {TIME_RANGES.map((r) => (
                 <MenuItem key={r.minutes} value={r.minutes}>
                   {r.label}
                 </MenuItem>
               ))}
+              {!isPresetRange && !hasCustomRange && (
+                <MenuItem value={activeTab.rangeMinutes}>{formatRangeLabel(activeTab.rangeMinutes)}</MenuItem>
+              )}
+              <MenuItem
+                value="__custom__"
+                onClick={() => {
+                  if (timeRangeSelectValue === '__custom__') {
+                    openCustomRangePopover(customRangeBtnRef.current);
+                  }
+                }}
+              >
+                Custom range…
+              </MenuItem>
             </Select>
           </FormControl>
+
+          <Tooltip title="Select custom start & end date/time">
+            <Button
+              ref={customRangeBtnRef}
+              size="small"
+              variant={hasCustomRange ? 'contained' : 'outlined'}
+              color={hasCustomRange ? 'primary' : 'inherit'}
+              startIcon={<CalendarRange fontSize="small" />}
+              onClick={(e) => openCustomRangePopover(e.currentTarget)}
+              aria-label="Custom time range"
+              sx={{ px: 1.25, whiteSpace: 'nowrap', fontSize: 12 }}
+            >
+              Custom
+            </Button>
+          </Tooltip>
+
+          <Popover
+            open={Boolean(customRangeAnchorEl)}
+            anchorEl={customRangeAnchorEl}
+            onClose={() => setCustomRangeAnchorEl(null)}
+            anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+            PaperProps={{ sx: { p: 2, width: 320 } }}
+          >
+            <Stack spacing={1.5}>
+              <Typography variant="subtitle2" fontWeight={700}>
+                Custom Time Range ({useUtc ? 'UTC' : 'Local'})
+              </Typography>
+              <TextField
+                label="Start"
+                type="datetime-local"
+                size="small"
+                fullWidth
+                value={draftStartLocal}
+                onChange={(e) => setDraftStartLocal(e.target.value)}
+                InputLabelProps={{ shrink: true }}
+                inputProps={{ 'aria-label': 'Custom range start' }}
+              />
+              <TextField
+                label="End"
+                type="datetime-local"
+                size="small"
+                fullWidth
+                value={draftEndLocal}
+                onChange={(e) => setDraftEndLocal(e.target.value)}
+                InputLabelProps={{ shrink: true }}
+                inputProps={{ 'aria-label': 'Custom range end' }}
+              />
+              {!customValidation.valid && customValidation.error && (
+                <Typography variant="caption" color="error">
+                  {customValidation.error}
+                </Typography>
+              )}
+              <Stack direction="row" spacing={1} justifyContent="flex-end">
+                <Button size="small" color="inherit" onClick={() => setCustomRangeAnchorEl(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  size="small"
+                  variant="contained"
+                  disabled={!customValidation.valid}
+                  onClick={() => {
+                    if (!customValidation.valid || !customValidation.startIso || !customValidation.endIso) return;
+                    onApplyCustomRange(customValidation.startIso, customValidation.endIso);
+                    setCustomRangeAnchorEl(null);
+                  }}
+                >
+                  Apply range
+                </Button>
+              </Stack>
+            </Stack>
+          </Popover>
 
           <ToggleButtonGroup
             size="small"
@@ -572,6 +687,7 @@ export function LogsToolbarCard({
           maxBucketCount={maxBucketCount}
           startLabel={formatFullTs(startDate, useUtc)}
           endLabel={formatFullTs(endDate, useUtc)}
+          spanSeconds={Math.max(1, Math.round((endDate.getTime() - startDate.getTime()) / 1000))}
           useUtc={useUtc}
           showChart={showChart}
           onToggleShowChart={onToggleShowChart}

@@ -38,9 +38,13 @@ import { clearQueryHistory, loadQueryHistory } from './queryHistory';
 export function LogsExplorerView({
   initialQuery = '*',
   lockedNamespace,
+  isFullscreen = false,
+  onToggleFullscreen,
 }: {
   initialQuery?: string;
   lockedNamespace?: string;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
 }) {
   const navigate = useNavigate();
   const enforcedNamespaces = useSyncExternalStore(subscribeEnforcedNamespaces, getEnforcedNamespaces);
@@ -74,12 +78,20 @@ export function LogsExplorerView({
   const [page, setPage] = useState<number>(0);
   const [cursorStack, setCursorStack] = useState<string[]>([]);
   const [selectedLogIndex, setSelectedLogIndex] = useState<number | null>(null);
+  const [selectedLiveEntryId, setSelectedLiveEntryId] = useState<string | null>(null);
+  const [showQueryBarInFullscreen, setShowQueryBarInFullscreen] = useState<boolean>(false);
   const [drawerTab, setDrawerTab] = useState<'table' | 'json'>('table');
   const [copiedJson, setCopiedJson] = useState<boolean>(false);
   const [historyOpen, setHistoryOpen] = useState<boolean>(false);
   const [prefsDialogOpen, setPrefsDialogOpen] = useState<boolean>(false);
   const [historyEntries, setHistoryEntries] = useState<QueryHistoryEntry[]>(() => loadQueryHistory());
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'warning' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (isFullscreen) {
+      setShowQueryBarInFullscreen(false);
+    }
+  }, [isFullscreen]);
 
   useEffect(() => {
     setTableColumns(loadTableColumns(selectedTargetKey));
@@ -89,6 +101,7 @@ export function LogsExplorerView({
     setCursorStack([]);
     setPage(0);
     setSelectedLogIndex(null);
+    setSelectedLiveEntryId(null);
   }, []);
 
   const {
@@ -132,12 +145,14 @@ export function LogsExplorerView({
 
   const handleClearLiveSelection = useCallback(() => {
     setSelectedLogIndex(null);
+    setSelectedLiveEntryId(null);
   }, []);
 
   const {
     liveMode,
     setLiveMode,
     liveEntries,
+    queuedCount,
     liveError,
     setLiveError,
     autoScroll,
@@ -151,6 +166,7 @@ export function LogsExplorerView({
     logAdapter,
     effectiveQuery,
     lineBreak: prefs.lineBreak,
+    liveOrder: prefs.liveOrder,
     onClearSelection: handleClearLiveSelection,
   });
 
@@ -192,30 +208,56 @@ export function LogsExplorerView({
     resetLogsScroll();
   }, [page, prefs.displayMode, resetLogsScroll]);
 
+  const effectiveSelectedLogIndex = useMemo(() => {
+    if (liveMode) {
+      if (!selectedLiveEntryId) return null;
+      const idx = qState.entries.findIndex((e) => e.id === selectedLiveEntryId);
+      return idx >= 0 ? idx : null;
+    }
+    return selectedLogIndex;
+  }, [liveMode, selectedLiveEntryId, qState.entries, selectedLogIndex]);
+
+  const handleSelectLogIndex = useCallback(
+    (idx: number | null) => {
+      if (idx === null) {
+        setSelectedLogIndex(null);
+        setSelectedLiveEntryId(null);
+        return;
+      }
+      if (liveMode) {
+        setSelectedLiveEntryId(qState.entries[idx]?.id ?? null);
+      } else {
+        setSelectedLogIndex(idx);
+      }
+    },
+    [liveMode, qState.entries],
+  );
+
   const selectedEntry = useMemo(
     () =>
-      selectedLogIndex !== null && qState.entries[selectedLogIndex]
-        ? toFlatLogRecord(qState.entries[selectedLogIndex])
+      effectiveSelectedLogIndex !== null && qState.entries[effectiveSelectedLogIndex]
+        ? toFlatLogRecord(qState.entries[effectiveSelectedLogIndex])
         : null,
-    [selectedLogIndex, qState.entries],
+    [effectiveSelectedLogIndex, qState.entries],
   );
 
   useEffect(() => {
-    if (selectedLogIndex === null) return;
+    if (effectiveSelectedLogIndex === null) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setSelectedLogIndex(null);
+        e.preventDefault();
+        handleSelectLogIndex(null);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setSelectedLogIndex((prev) => (prev === null ? null : Math.max(0, prev - 1)));
+        handleSelectLogIndex(Math.max(0, effectiveSelectedLogIndex - 1));
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSelectedLogIndex((prev) => (prev === null ? null : Math.min(qState.entries.length - 1, prev + 1)));
+        handleSelectLogIndex(Math.min(qState.entries.length - 1, effectiveSelectedLogIndex + 1));
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedLogIndex, qState.entries.length]);
+  }, [effectiveSelectedLogIndex, qState.entries.length, handleSelectLogIndex]);
 
   const exportState = useLogExport({
     activeTarget,
@@ -265,8 +307,8 @@ export function LogsExplorerView({
     updateActiveTab({
       query: item.query,
       rangeMinutes: item.rangeMinutes,
-      customStartIso: undefined,
-      customEndIso: undefined,
+      customStartIso: item.customStartIso,
+      customEndIso: item.customEndIso,
     });
     setDebouncedQuery(item.query);
     resetPaginationAndSelection();
@@ -278,7 +320,12 @@ export function LogsExplorerView({
     if (item.targetKey && vlTargets.some((t) => datasourceTargetKey(t) === item.targetKey)) {
       setSelectedTargetKey(item.targetKey);
     }
-    addTab({ query: item.query, rangeMinutes: item.rangeMinutes });
+    addTab({
+      query: item.query,
+      rangeMinutes: item.rangeMinutes,
+      customStartIso: item.customStartIso,
+      customEndIso: item.customEndIso,
+    });
     setExecutedNonce((n) => n + 1);
     setHistoryOpen(false);
   };
@@ -367,100 +414,121 @@ export function LogsExplorerView({
   }
 
   return (
-    <Stack spacing={1.5}>
+    <Stack
+      spacing={isFullscreen ? 1 : 1.5}
+      sx={isFullscreen ? { flex: 1, minHeight: 0, height: '100%', p: { xs: 0.75, md: 1 }, overflow: 'hidden' } : undefined}
+    >
       {feedback && (
-        <Alert severity={feedback.kind} onClose={() => setFeedback(null)}>
+        <Alert severity={feedback.kind} onClose={() => setFeedback(null)} sx={{ flexShrink: 0 }}>
           {feedback.text}
         </Alert>
       )}
 
-      <LogsToolbarCard
-        tabs={tabs}
-        activeTab={activeTab}
-        editingTabId={editingTabId}
-        editingTabLabel={editingTabLabel}
-        onSetEditingTabId={setEditingTabId}
-        onSetEditingTabLabel={setEditingTabLabel}
-        onCommitTabRename={commitTabRename}
-        onSelectTab={(val, nextQuery) => {
-          setActiveTabId(val);
-          setDebouncedQuery(nextQuery);
-          setCursorStack([]);
-          setPage(0);
-        }}
-        onAddTab={() => addTab()}
-        onCloseTab={closeTab}
-        updateActiveTab={updateActiveTab}
-        activeScope={activeScope}
-        vlTargets={vlTargets}
-        selectedTargetKey={selectedTargetKey}
-        onSelectTargetKey={(key) => {
-          setSelectedTargetKey(key);
-          setCursorStack([]);
-          setPage(0);
-          setExecutedNonce((n) => n + 1);
-        }}
-        presets={presetsState.presets}
-        presetCollections={presetsState.presetCollections}
-        hasUncategorizedPresets={presetsState.hasUncategorizedPresets}
-        effectiveSelectedCollection={presetsState.effectiveSelectedCollection}
-        onSelectCollection={presetsState.setSelectedCollection}
-        visiblePresets={presetsState.visiblePresets}
-        onApplyPreset={(query) => {
-          updateActiveTab({ query });
-          setDebouncedQuery(query);
-          setCursorStack([]);
-          setPage(0);
-          setExecutedNonce((n) => n + 1);
-        }}
-        onOpenCreatePreset={presetsState.openCreatePreset}
-        onOpenManagePresets={() => presetsState.setManagePresetsOpen(true)}
-        onSelectTimeRange={(minutes) => {
-          updateActiveTab({
-            rangeMinutes: minutes,
-            customStartIso: undefined,
-            customEndIso: undefined,
-          });
-          resetPaginationAndSelection();
-          setExecutedNonce((n) => n + 1);
-        }}
-        useUtc={prefs.useUtc}
-        onChangeUseUtc={prefs.setUseUtc}
-        onClearCustomZoom={clearCustomZoom}
-        onTriggerQuery={triggerQuery}
-        fetchingLogs={qState.fetchingLogs}
-        liveMode={liveMode}
-        onToggleLiveMode={() => {
-          setLiveMode((prev) => {
-            const next = !prev;
-            if (next) {
-              setAutoScroll(true);
-              setLiveError(null);
-              setSelectedLogIndex(null);
-            }
-            return next;
-          });
-        }}
-        onOpenHistory={() => setHistoryOpen(true)}
-        onOpenPrefs={() => setPrefsDialogOpen(true)}
-        levelTotals={qState.levelTotals}
-        onClearLevelFilters={clearLevelFilters}
-        onToggleLevelFilter={toggleLevelFilter}
-        effectiveBuckets={qState.effectiveBuckets}
-        groupHistogramData={qState.groupHistogramData}
-        histogramGroupBy={prefs.histogramGroupBy}
-        onChangeGroupBy={prefs.setHistogramGroupBy}
-        allDiscoveredFieldNames={qState.allDiscoveredFieldNames}
-        maxBucketCount={qState.maxBucketCount}
-        startDate={qState.startDate}
-        endDate={qState.endDate}
-        showChart={prefs.showChart}
-        onToggleShowChart={() => prefs.setShowChart((prev) => !prev)}
-        onZoomToBucket={handleZoomToBucket}
-      />
+      {(!isFullscreen || showQueryBarInFullscreen) && (
+        <LogsToolbarCard
+          tabs={tabs}
+          activeTab={activeTab}
+          editingTabId={editingTabId}
+          editingTabLabel={editingTabLabel}
+          onSetEditingTabId={setEditingTabId}
+          onSetEditingTabLabel={setEditingTabLabel}
+          onCommitTabRename={commitTabRename}
+          onSelectTab={(val, nextQuery) => {
+            setActiveTabId(val);
+            setDebouncedQuery(nextQuery);
+            resetPaginationAndSelection();
+          }}
+          onAddTab={() => addTab()}
+          onCloseTab={closeTab}
+          updateActiveTab={updateActiveTab}
+          activeScope={activeScope}
+          vlTargets={vlTargets}
+          selectedTargetKey={selectedTargetKey}
+          onSelectTargetKey={(key) => {
+            setSelectedTargetKey(key);
+            setCursorStack([]);
+            setPage(0);
+            setExecutedNonce((n) => n + 1);
+          }}
+          presets={presetsState.presets}
+          presetCollections={presetsState.presetCollections}
+          hasUncategorizedPresets={presetsState.hasUncategorizedPresets}
+          effectiveSelectedCollection={presetsState.effectiveSelectedCollection}
+          onSelectCollection={presetsState.setSelectedCollection}
+          visiblePresets={presetsState.visiblePresets}
+          onApplyPreset={(query) => {
+            updateActiveTab({ query });
+            setDebouncedQuery(query);
+            setCursorStack([]);
+            setPage(0);
+            setExecutedNonce((n) => n + 1);
+          }}
+          onOpenCreatePreset={presetsState.openCreatePreset}
+          onOpenManagePresets={() => presetsState.setManagePresetsOpen(true)}
+          onSelectTimeRange={(minutes) => {
+            updateActiveTab({
+              rangeMinutes: minutes,
+              customStartIso: undefined,
+              customEndIso: undefined,
+            });
+            resetPaginationAndSelection();
+            setExecutedNonce((n) => n + 1);
+          }}
+          onApplyCustomRange={(startIso, endIso) => {
+            updateActiveTab({
+              customStartIso: startIso,
+              customEndIso: endIso,
+            });
+            resetPaginationAndSelection();
+            setExecutedNonce((n) => n + 1);
+          }}
+          useUtc={prefs.useUtc}
+          onChangeUseUtc={prefs.setUseUtc}
+          onClearCustomZoom={clearCustomZoom}
+          onTriggerQuery={triggerQuery}
+          fetchingLogs={qState.fetchingLogs}
+          liveMode={liveMode}
+          onToggleLiveMode={() => {
+            setLiveMode((prev) => {
+              const next = !prev;
+              if (next) {
+                setAutoScroll(true);
+                setLiveError(null);
+                setSelectedLogIndex(null);
+                setSelectedLiveEntryId(null);
+              }
+              return next;
+            });
+          }}
+          onOpenHistory={() => setHistoryOpen(true)}
+          onOpenPrefs={() => setPrefsDialogOpen(true)}
+          levelTotals={qState.levelTotals}
+          onClearLevelFilters={clearLevelFilters}
+          onToggleLevelFilter={toggleLevelFilter}
+          effectiveBuckets={qState.effectiveBuckets}
+          groupHistogramData={qState.groupHistogramData}
+          histogramGroupBy={prefs.histogramGroupBy}
+          onChangeGroupBy={prefs.setHistogramGroupBy}
+          allDiscoveredFieldNames={qState.allDiscoveredFieldNames}
+          maxBucketCount={qState.maxBucketCount}
+          startDate={qState.startDate}
+          endDate={qState.endDate}
+          showChart={prefs.showChart}
+          onToggleShowChart={() => prefs.setShowChart((prev) => !prev)}
+          onZoomToBucket={handleZoomToBucket}
+        />
+      )}
 
-      {qState.logsError && !liveMode && <Alert severity="error">Log query failed: {qState.logsError.message}</Alert>}
-      {liveError && liveMode && <Alert severity="warning">Live tail poll warning: {liveError}</Alert>}
+      {qState.logsError && !liveMode && (
+        <Alert severity="error" sx={{ flexShrink: 0 }}>
+          Log query failed: {qState.logsError.message}
+        </Alert>
+      )}
+      {liveError && liveMode && (
+        <Alert severity="warning" sx={{ flexShrink: 0 }}>
+          Live tail poll warning: {liveError}
+        </Alert>
+      )}
 
       <LogsResultsCard
         fieldsSidebarOpen={prefs.fieldsSidebarOpen}
@@ -492,6 +560,9 @@ export function LogsExplorerView({
         onChangeShowLogTime={prefs.setShowLogTime}
         useUtc={prefs.useUtc}
         liveMode={liveMode}
+        liveOrder={prefs.liveOrder}
+        onChangeLiveOrder={prefs.setLiveOrder}
+        queuedCount={queuedCount}
         loadingLogs={qState.loadingLogs}
         fetchingLogs={qState.fetchingLogs}
         durationMs={qState.logsResult?.durationMs ?? 0}
@@ -501,8 +572,8 @@ export function LogsExplorerView({
         liveScrollContainerRef={liveScrollContainerRef}
         liveVirtualizer={liveVirtualizer}
         onLiveScroll={handleLiveScroll}
-        selectedLogIndex={selectedLogIndex}
-        onSelectLogIndex={setSelectedLogIndex}
+        selectedLogIndex={effectiveSelectedLogIndex}
+        onSelectLogIndex={handleSelectLogIndex}
         logsTableWindow={logsTableWindow}
         exportingLogs={exportState.exportingLogs}
         exportProgressCount={exportState.exportProgressCount}
@@ -521,6 +592,10 @@ export function LogsExplorerView({
         onChangePage={setPage}
         rowsPerPage={prefs.rowsPerPage}
         onChangeRowsPerPage={prefs.setRowsPerPage}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={onToggleFullscreen}
+        showQueryBarInFullscreen={showQueryBarInFullscreen}
+        onToggleQueryBarInFullscreen={() => setShowQueryBarInFullscreen((prev) => !prev)}
       />
 
       <LogsPresetDialogs
@@ -550,13 +625,13 @@ export function LogsExplorerView({
 
       <LogDetailDrawer
         selectedEntry={selectedEntry}
-        selectedIndex={selectedLogIndex}
+        selectedIndex={effectiveSelectedLogIndex}
         totalCount={qState.entries.length}
         drawerSize={prefs.drawerSize}
         drawerTab={drawerTab}
         copiedJson={copiedJson}
         useUtc={prefs.useUtc}
-        onClose={() => setSelectedLogIndex(null)}
+        onClose={() => handleSelectLogIndex(null)}
         onChangeSize={prefs.setDrawerSize}
         onChangeTab={setDrawerTab}
         onCopyJson={() => void handleCopyJson()}

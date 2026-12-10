@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 
 import {
   DEFAULT_EXPLORER_DEFAULTS,
+  type LiveLogOrder,
   fetchExplorerDefaultsConfig,
   getLocalExplorerDefaults,
 } from '@/lib/api/explorerDefaults';
@@ -29,6 +30,7 @@ export function useLogPreferences() {
   const [rowsPerPage, setRowsPerPage] = useState<number>(initialPrefs.rowsPerPage);
   const [drawerSize, setDrawerSize] = useState<'small' | 'medium' | 'large'>(initialPrefs.drawerSize);
   const [histogramGroupBy, setHistogramGroupBy] = useState<HistogramGroupBy>(initialPrefs.histogramGroupBy);
+  const [liveOrder, setLiveOrder] = useState<LiveLogOrder>(initialPrefs.liveOrder ?? 'newest-first');
 
   const { data: clusterDefaults = DEFAULT_EXPLORER_DEFAULTS } = useQuery({
     queryKey: queryKeys.explorerDefaultsConfig,
@@ -61,6 +63,7 @@ export function useLogPreferences() {
       setShowChart(next.showChart);
       setHistogramGroupBy(next.histogramGroupBy);
       setFieldsSidebarOpen(next.fieldsSidebarOpen ?? true);
+      setLiveOrder(next.liveOrder ?? 'newest-first');
     };
     window.addEventListener(LOGS_PREFS_UPDATED_EVENT, syncPrefs);
     return () => window.removeEventListener(LOGS_PREFS_UPDATED_EVENT, syncPrefs);
@@ -79,7 +82,8 @@ export function useLogPreferences() {
         drawerSize === base.drawerSize &&
         showChart === base.showChart &&
         histogramGroupBy === base.histogramGroupBy &&
-        fieldsSidebarOpen === (base.fieldsSidebarOpen ?? true);
+        fieldsSidebarOpen === (base.fieldsSidebarOpen ?? true) &&
+        liveOrder === (base.liveOrder ?? 'newest-first');
       if (matchesClusterDefaults) {
         return;
       }
@@ -95,6 +99,7 @@ export function useLogPreferences() {
       showChart,
       histogramGroupBy,
       fieldsSidebarOpen,
+      liveOrder,
     });
   }, [
     clusterDefaults,
@@ -108,6 +113,7 @@ export function useLogPreferences() {
     showChart,
     histogramGroupBy,
     fieldsSidebarOpen,
+    liveOrder,
   ]);
 
   return {
@@ -131,5 +137,7 @@ export function useLogPreferences() {
     setDrawerSize,
     histogramGroupBy,
     setHistogramGroupBy,
+    liveOrder,
+    setLiveOrder,
   };
 }

@@ -85,6 +85,28 @@ function formatStreamLabel(raw: string): string {
 
 const GROUP_PALETTE = CATEGORICAL_CHART_PALETTE;
 
+export function formatHistogramTooltipRange(startIso: string, endIso: string, useUtc = false): string {
+  const fmt = (iso: string) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const yyyy = useUtc ? d.getUTCFullYear() : d.getFullYear();
+    const mm = (useUtc ? d.getUTCMonth() : d.getMonth()) + 1;
+    const dd = useUtc ? d.getUTCDate() : d.getDate();
+    const hh = useUtc ? d.getUTCHours() : d.getHours();
+    const min = useUtc ? d.getUTCMinutes() : d.getMinutes();
+    const ss = useUtc ? d.getUTCSeconds() : d.getSeconds();
+    return `${yyyy}-${pad(mm)}-${pad(dd)} ${pad(hh)}:${pad(min)}:${pad(ss)}`;
+  };
+  const startFormatted = fmt(startIso);
+  const endFormatted = fmt(endIso);
+  const sameDay =
+    startFormatted.length >= 10 &&
+    endFormatted.length >= 19 &&
+    startFormatted.slice(0, 10) === endFormatted.slice(0, 10);
+  return sameDay ? `${startFormatted} ~ ${endFormatted.slice(11)}` : `${startFormatted} ~ ${endFormatted}`;
+}
+
 export interface LogsHistogramChartProps {
   buckets: VictoriaLogHitBucket[];
   groupBuckets?: VictoriaLogGroupHitBucket[];
@@ -96,6 +118,7 @@ export interface LogsHistogramChartProps {
   maxBucketCount: number;
   startLabel: string;
   endLabel: string;
+  spanSeconds?: number;
   useUtc?: boolean;
   showChart: boolean;
   onToggleShowChart: () => void;
@@ -121,6 +144,7 @@ export function LogsHistogramChart({
   maxBucketCount,
   startLabel,
   endLabel,
+  spanSeconds: spanSecondsProp,
   useUtc = false,
   showChart,
   onToggleShowChart,
@@ -155,8 +179,22 @@ export function LogsHistogramChart({
     return groupBuckets.reduce((m, b) => Math.max(m, b.count), 0);
   }, [isGrouped, groupBuckets, maxBucketCount]);
 
+  const effectiveSpanSeconds = useMemo(() => {
+    if (typeof spanSecondsProp === 'number' && Number.isFinite(spanSecondsProp)) {
+      return spanSecondsProp;
+    }
+    if (activeBuckets.length === 0) return 0;
+    const firstMs = new Date(activeBuckets[0].timestamp).getTime();
+    const lastBucket = activeBuckets[activeBuckets.length - 1];
+    const lastMs = new Date(lastBucket.endTimestamp || lastBucket.timestamp).getTime();
+    if (!Number.isFinite(firstMs) || !Number.isFinite(lastMs)) return 0;
+    return Math.max(0, Math.round((lastMs - firstMs) / 1000));
+  }, [activeBuckets, spanSecondsProp]);
+
   const option = useMemo(() => {
-    const labels = activeBuckets.map((b) => (b.timestamp ? formatBucketTimeLabel(b.timestamp, useUtc) : b.label));
+    const labels = activeBuckets.map((b) =>
+      b.timestamp ? formatBucketTimeLabel(b.timestamp, useUtc, effectiveSpanSeconds) : b.label,
+    );
     const axisLabelColor = theme.palette.text.secondary;
     const splitLineColor = theme.palette.surface.borderSubtle;
 
@@ -196,18 +234,7 @@ export function LogsHistogramChart({
           const idx = params?.[0]?.dataIndex;
           if (typeof idx !== 'number' || !activeBuckets[idx]) return '';
           const b = activeBuckets[idx];
-          const fmt = (iso: string) => {
-            const d = new Date(iso);
-            if (Number.isNaN(d.getTime())) return iso;
-            const pad = (n: number) => String(n).padStart(2, '0');
-            const yyyy = useUtc ? d.getUTCFullYear() : d.getFullYear();
-            const mm = (useUtc ? d.getUTCMonth() : d.getMonth()) + 1;
-            const dd = useUtc ? d.getUTCDate() : d.getDate();
-            const hh = useUtc ? d.getUTCHours() : d.getHours();
-            const min = useUtc ? d.getUTCMinutes() : d.getMinutes();
-            const ss = useUtc ? d.getUTCSeconds() : d.getSeconds();
-            return `${yyyy}-${pad(mm)}-${pad(dd)} ${pad(hh)}:${pad(min)}:${pad(ss)}`;
-          };
+          const rangeTitle = formatHistogramTooltipRange(b.timestamp, b.endTimestamp, useUtc);
           const rows = isGrouped
             ? params
                 .filter((p) => (p.value ?? 0) > 0)
@@ -231,7 +258,7 @@ export function LogsHistogramChart({
                 </div>`;
               }).join('');
           return `<div style="font-size:12px;">
-            <div style="font-weight:600;margin-bottom:4px;">${fmt(b.timestamp)} ~ ${fmt(b.endTimestamp).slice(11)}</div>
+            <div style="font-weight:600;margin-bottom:4px;">${rangeTitle}</div>
             <div style="display:flex;justify-content:space-between;gap:14px;margin-bottom:4px;padding-bottom:4px;border-bottom:1px solid rgba(148,163,184,0.25);">
               <span>Total</span>
               <span style="font-weight:700;font-variant-numeric:tabular-nums;">${b.count.toLocaleString()}</span>
@@ -261,7 +288,7 @@ export function LogsHistogramChart({
       },
       series,
     };
-  }, [activeBuckets, buckets, groupBuckets, groupSeriesKeys, isGrouped, resolvedGroupField, theme.palette.surface.borderSubtle, theme.palette.text.secondary, useUtc]);
+  }, [activeBuckets, buckets, effectiveSpanSeconds, groupBuckets, groupSeriesKeys, isGrouped, resolvedGroupField, theme.palette.surface.borderSubtle, theme.palette.text.secondary, useUtc]);
 
   const handleChartClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {

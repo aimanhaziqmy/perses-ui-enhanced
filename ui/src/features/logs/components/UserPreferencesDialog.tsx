@@ -131,6 +131,28 @@ export function UserPreferencesDialog({ open, onClose }: UserPreferencesDialogPr
               </ToggleButtonGroup>
             </Stack>
 
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'center' }} justifyContent="space-between">
+              <Box>
+                <Typography variant="body2" fontWeight={600}>
+                  Live Tail Order
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  Choose whether new live log lines appear at the top or bottom
+                </Typography>
+              </Box>
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                value={draft.liveOrder ?? 'newest-first'}
+                onChange={(_, val: 'newest-first' | 'oldest-first' | null) => {
+                  if (val) setDraft((prev) => ({ ...prev, liveOrder: val }));
+                }}
+              >
+                <ToggleButton value="newest-first">Newest first</ToggleButton>
+                <ToggleButton value="oldest-first">Oldest first</ToggleButton>
+              </ToggleButtonGroup>
+            </Stack>
+
             <FormControl size="small" fullWidth>
               <InputLabel id="user-prefs-rows-label">Rows per page</InputLabel>
               <Select

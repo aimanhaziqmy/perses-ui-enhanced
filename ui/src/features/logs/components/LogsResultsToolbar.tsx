@@ -15,17 +15,24 @@ import {
   TextField,
   ToggleButton,
   ToggleButtonGroup,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import ArrowDown from 'mdi-material-ui/ArrowDown';
+import ArrowUp from 'mdi-material-ui/ArrowUp';
+import ChevronDown from 'mdi-material-ui/ChevronDown';
+import ChevronUp from 'mdi-material-ui/ChevronUp';
 import DeleteSweep from 'mdi-material-ui/DeleteSweep';
 import Download from 'mdi-material-ui/Download';
+import Fullscreen from 'mdi-material-ui/Fullscreen';
+import FullscreenExit from 'mdi-material-ui/FullscreenExit';
 import Magnify from 'mdi-material-ui/Magnify';
 import TableColumn from 'mdi-material-ui/TableColumn';
 import type React from 'react';
 import { useState } from 'react';
 
+import type { LiveLogOrder } from '@/lib/api/explorerDefaults';
 import type { ExportFormat } from '@/lib/export/exportRecords';
 import { MAX_LIVE_BUFFER_LINES } from '../hooks/useLiveTail';
 
@@ -45,6 +52,9 @@ export interface LogsResultsToolbarProps {
   showLogTime: boolean;
   onChangeShowLogTime: (checked: boolean) => void;
   liveMode: boolean;
+  liveOrder?: LiveLogOrder;
+  onChangeLiveOrder?: (order: LiveLogOrder) => void;
+  queuedCount?: number;
   entriesCount: number;
   autoScroll: boolean;
   onResumeLiveScroll: () => void;
@@ -58,6 +68,10 @@ export interface LogsResultsToolbarProps {
   onCloseExportMenu: () => void;
   onCancelExport: () => void;
   onExportLogs: (format: ExportFormat, scope: 'loaded' | 'stream20k' | 'stream50k') => void;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+  showQueryBarInFullscreen?: boolean;
+  onToggleQueryBarInFullscreen?: () => void;
 }
 
 export function LogsResultsToolbar({
@@ -76,6 +90,9 @@ export function LogsResultsToolbar({
   showLogTime,
   onChangeShowLogTime,
   liveMode,
+  liveOrder = 'newest-first',
+  onChangeLiveOrder,
+  queuedCount = 0,
   entriesCount,
   autoScroll,
   onResumeLiveScroll,
@@ -89,6 +106,10 @@ export function LogsResultsToolbar({
   onCloseExportMenu,
   onCancelExport,
   onExportLogs,
+  isFullscreen = false,
+  onToggleFullscreen,
+  showQueryBarInFullscreen = false,
+  onToggleQueryBarInFullscreen,
 }: LogsResultsToolbarProps) {
   const muiTheme = useTheme();
   const [columnsAnchorEl, setColumnsAnchorEl] = useState<HTMLElement | null>(null);
@@ -97,6 +118,7 @@ export function LogsResultsToolbar({
   return (
     <Box
       sx={{
+        flexShrink: 0,
         px: 2,
         py: 1,
         borderBottom: `1px solid ${muiTheme.palette.surface.borderSubtle}`,
@@ -247,16 +269,38 @@ export function LogsResultsToolbar({
               label={`Live Tail · ${entriesCount.toLocaleString()} / ${MAX_LIVE_BUFFER_LINES.toLocaleString()} FIFO`}
               sx={{ height: 24, fontSize: 11, fontFamily: 'monospace' }}
             />
+            {onChangeLiveOrder && (
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                value={liveOrder}
+                onChange={(_, val: LiveLogOrder | null) => {
+                  if (val) onChangeLiveOrder(val);
+                }}
+                aria-label="Live log order"
+              >
+                <ToggleButton value="newest-first" sx={{ px: 1.25, fontSize: 12, textTransform: 'none' }}>
+                  Newest first
+                </ToggleButton>
+                <ToggleButton value="oldest-first" sx={{ px: 1.25, fontSize: 12, textTransform: 'none' }}>
+                  Oldest first
+                </ToggleButton>
+              </ToggleButtonGroup>
+            )}
             {!autoScroll && (
               <Button
                 size="small"
                 variant="contained"
                 color="warning"
-                startIcon={<ArrowDown fontSize="small" />}
+                startIcon={liveOrder === 'newest-first' ? <ArrowUp fontSize="small" /> : <ArrowDown fontSize="small" />}
                 onClick={onResumeLiveScroll}
                 sx={{ fontSize: 12 }}
               >
-                Resume Live Scroll
+                {liveOrder === 'newest-first'
+                  ? queuedCount > 0
+                    ? `Jump to Latest (+${queuedCount.toLocaleString()} new)`
+                    : 'Jump to Latest'
+                  : 'Resume Live Scroll'}
               </Button>
             )}
             <Button
@@ -333,6 +377,33 @@ export function LogsResultsToolbar({
             Stream up to 50,000 logs as JSONL (low RAM)
           </MenuItem>
         </Menu>
+        {isFullscreen && onToggleQueryBarInFullscreen && (
+          <Button
+            size="small"
+            variant={showQueryBarInFullscreen ? 'contained' : 'outlined'}
+            color="inherit"
+            startIcon={showQueryBarInFullscreen ? <ChevronUp fontSize="small" /> : <ChevronDown fontSize="small" />}
+            onClick={onToggleQueryBarInFullscreen}
+            sx={{ fontSize: 12, whiteSpace: 'nowrap' }}
+          >
+            {showQueryBarInFullscreen ? 'Hide query bar' : 'Show query bar'}
+          </Button>
+        )}
+        {onToggleFullscreen && (
+          <Tooltip title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Expand to Fullscreen'}>
+            <Button
+              size="small"
+              variant={isFullscreen ? 'contained' : 'outlined'}
+              color={isFullscreen ? 'primary' : 'inherit'}
+              startIcon={isFullscreen ? <FullscreenExit fontSize="small" /> : <Fullscreen fontSize="small" />}
+              onClick={onToggleFullscreen}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Expand to fullscreen'}
+              sx={{ fontSize: 12, whiteSpace: 'nowrap' }}
+            >
+              {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+            </Button>
+          </Tooltip>
+        )}
       </Stack>
     </Box>
   );

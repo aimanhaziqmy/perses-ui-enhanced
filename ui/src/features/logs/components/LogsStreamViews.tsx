@@ -14,11 +14,14 @@ import {
 import { useTheme } from '@mui/material/styles';
 import type { Virtualizer } from '@tanstack/react-virtual';
 import ArrowDown from 'mdi-material-ui/ArrowDown';
+import ArrowUp from 'mdi-material-ui/ArrowUp';
 import type React from 'react';
 
+import type { LiveLogOrder } from '@/lib/api/explorerDefaults';
 import type { NormalizedLogEntry } from '../api/logDatasource';
 import { toFlatLogRecord } from '../api/logDatasource';
 import { readEntryFieldValue } from '../fieldDiscovery';
+import { computeLiveLineNumber } from '../hooks/useLiveTail';
 import { LevelBadge, formatCompactTs } from '../logsExplorerHelpers';
 
 export interface LogsTableWindowState {
@@ -32,6 +35,9 @@ export interface LogsTableWindowState {
 
 export interface LogsStreamViewsProps {
   liveMode: boolean;
+  liveOrder?: LiveLogOrder;
+  queuedCount?: number;
+  isFullscreen?: boolean;
   loadingLogs: boolean;
   activeTargetName: string;
   effectiveQuery: string;
@@ -57,6 +63,9 @@ export interface LogsStreamViewsProps {
 
 export function LogsStreamViews({
   liveMode,
+  liveOrder = 'newest-first',
+  queuedCount = 0,
+  isFullscreen = false,
   loadingLogs,
   activeTargetName,
   effectiveQuery,
@@ -110,12 +119,17 @@ export function LogsStreamViews({
 
   if (liveMode) {
     return (
-      <Box sx={{ position: 'relative' }}>
+      <Box
+        sx={{
+          position: 'relative',
+          ...(isFullscreen ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : {}),
+        }}
+      >
         <Box
           ref={liveScrollContainerRef}
           onScroll={onLiveScroll}
           sx={{
-            height: 560,
+            ...(isFullscreen ? { flex: 1, minHeight: 0 } : { height: 560 }),
             overflowY: 'auto',
             overflowX: 'hidden',
             fontFamily: 'monospace',
@@ -163,7 +177,7 @@ export function LogsStreamViews({
                       variant="caption"
                       sx={{ width: 44, flexShrink: 0, color: 'text.secondary', fontFamily: 'monospace', pt: 0.15 }}
                     >
-                      {idx + 1}
+                      {computeLiveLineNumber(entries.length, idx, liveOrder)}
                     </Typography>
                   )}
                   <Box sx={{ width: 58, flexShrink: 0, pt: 0.1 }}>
@@ -239,7 +253,7 @@ export function LogsStreamViews({
           <Box
             sx={{
               position: 'absolute',
-              bottom: 14,
+              ...(liveOrder === 'newest-first' ? { top: 14 } : { bottom: 14 }),
               right: 20,
               zIndex: 4,
             }}
@@ -248,11 +262,15 @@ export function LogsStreamViews({
               size="small"
               variant="contained"
               color="warning"
-              startIcon={<ArrowDown fontSize="small" />}
+              startIcon={liveOrder === 'newest-first' ? <ArrowUp fontSize="small" /> : <ArrowDown fontSize="small" />}
               onClick={onResumeLiveScroll}
               sx={{ boxShadow: 4 }}
             >
-              Resume Live Scroll
+              {liveOrder === 'newest-first'
+                ? queuedCount > 0
+                  ? `Jump to Latest (+${queuedCount.toLocaleString()} new)`
+                  : 'Jump to Latest'
+                : 'Resume Live Scroll'}
             </Button>
           </Box>
         )}
@@ -265,7 +283,11 @@ export function LogsStreamViews({
       <TableContainer
         ref={logsTableWindow.containerRef}
         onScroll={logsTableWindow.onScroll}
-        sx={{ maxHeight: 580, flex: 1, overflowX: 'hidden' }}
+        sx={{
+          ...(isFullscreen ? { flex: 1, minHeight: 0, maxHeight: 'none' } : { maxHeight: 580 }),
+          flex: 1,
+          overflowX: 'hidden',
+        }}
       >
         <Table size="small" stickyHeader sx={{ tableLayout: 'fixed', width: '100%' }}>
           <TableHead>
@@ -407,7 +429,11 @@ export function LogsStreamViews({
       onScroll={logsTableWindow.onScroll}
       tabIndex={0}
       aria-label="Log records table"
-      sx={{ maxHeight: 580, flex: 1, overflowX: 'auto' }}
+      sx={{
+        ...(isFullscreen ? { flex: 1, minHeight: 0, maxHeight: 'none' } : { maxHeight: 580 }),
+        flex: 1,
+        overflowX: 'auto',
+      }}
     >
       <Table size="small" stickyHeader sx={{ tableLayout: 'fixed', minWidth: '100%' }}>
         <TableHead>

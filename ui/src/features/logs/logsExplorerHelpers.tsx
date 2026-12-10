@@ -34,6 +34,11 @@ export const TIME_RANGES = [
   { label: 'Last 1 hour', minutes: 60 },
   { label: 'Last 6 hours', minutes: 360 },
   { label: 'Last 24 hours', minutes: 1440 },
+  { label: 'Last 2 days', minutes: 2880 },
+  { label: 'Last 5 days', minutes: 7200 },
+  { label: 'Last 7 days', minutes: 10080 },
+  { label: 'Last 14 days', minutes: 20160 },
+  { label: 'Last 30 days', minutes: 43200 },
 ];
 
 export interface LogLevelMeta {
@@ -80,6 +85,79 @@ export function formatFullTsFromIso(ts: string, useUtc = false): string {
   return formatFullTs(d, useUtc);
 }
 
+export function toDatetimeLocalValue(tsOrDate: string | Date, useUtc = false): string {
+  const d = tsOrDate instanceof Date ? tsOrDate : new Date(tsOrDate);
+  if (Number.isNaN(d.getTime())) return '';
+  const yyyy = useUtc ? d.getUTCFullYear() : d.getFullYear();
+  const mm = String((useUtc ? d.getUTCMonth() : d.getMonth()) + 1).padStart(2, '0');
+  const dd = String(useUtc ? d.getUTCDate() : d.getDate()).padStart(2, '0');
+  const hh = String(useUtc ? d.getUTCHours() : d.getHours()).padStart(2, '0');
+  const min = String(useUtc ? d.getUTCMinutes() : d.getMinutes()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
+}
+
+export function fromDatetimeLocalValue(value: string, useUtc = false): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6] ?? '0');
+
+  const d = useUtc
+    ? new Date(Date.UTC(year, month - 1, day, hour, minute, second))
+    : new Date(year, month - 1, day, hour, minute, second);
+
+  if (Number.isNaN(d.getTime())) return null;
+  // Reject calendar rollovers like Feb 30
+  const checkMonth = (useUtc ? d.getUTCMonth() : d.getMonth()) + 1;
+  const checkDay = useUtc ? d.getUTCDate() : d.getDate();
+  if (checkMonth !== month || checkDay !== day) return null;
+  return d.toISOString();
+}
+
+export function validateCustomTimeRange(
+  startLocal: string,
+  endLocal: string,
+  useUtc = false,
+): { valid: boolean; startIso?: string; endIso?: string; error?: string } {
+  if (!startLocal.trim() || !endLocal.trim()) {
+    return { valid: false, error: 'Both start and end timestamps are required.' };
+  }
+  const startIso = fromDatetimeLocalValue(startLocal, useUtc);
+  const endIso = fromDatetimeLocalValue(endLocal, useUtc);
+  if (!startIso || !endIso) {
+    return { valid: false, error: 'Enter valid start and end timestamps.' };
+  }
+  if (new Date(endIso).getTime() <= new Date(startIso).getTime()) {
+    return { valid: false, error: 'End time must be after start time.' };
+  }
+  return { valid: true, startIso, endIso };
+}
+
+export function formatRangeLabel(
+  minutes: number,
+  customStartIso?: string,
+  customEndIso?: string,
+  useUtc = false,
+): string {
+  if (customStartIso && customEndIso) {
+    const startVal = toDatetimeLocalValue(customStartIso, useUtc).replace('T', ' ');
+    const endVal = toDatetimeLocalValue(customEndIso, useUtc).replace('T', ' ');
+    if (startVal && endVal) {
+      return `${startVal.slice(5)} ~ ${endVal.slice(5)}`;
+    }
+    return 'Custom range';
+  }
+  const preset = TIME_RANGES.find((r) => r.minutes === minutes);
+  if (preset) return preset.label;
+  if (minutes >= 1440 && minutes % 1440 === 0) return `${minutes / 1440}d`;
+  if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
+}
+
 export function buildFallbackBuckets(
   entries: NormalizedLogEntry[],
   startMs: number,
@@ -88,6 +166,7 @@ export function buildFallbackBuckets(
 ): VictoriaLogHitBucket[] {
   const bucketCount = 48;
   const span = Math.max(1000, endMs - startMs);
+  const spanSeconds = Math.round(span / 1000);
   const stepMs = span / bucketCount;
   const bucketsCounts: Array<Record<LogLevel, number>> = Array.from({ length: bucketCount }, () => ({
     error: 0,
@@ -111,7 +190,7 @@ export function buildFallbackBuckets(
     return {
       timestamp: d.toISOString(),
       endTimestamp: dEnd.toISOString(),
-      label: formatBucketTimeLabel(d, useUtc),
+      label: formatBucketTimeLabel(d, useUtc, spanSeconds),
       count,
       counts,
     };

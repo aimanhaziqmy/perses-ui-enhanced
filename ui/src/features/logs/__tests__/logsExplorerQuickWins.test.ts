@@ -4,12 +4,17 @@ import { formatBucketTimeLabel } from '@/lib/api/logs';
 import {
   DEFAULT_LOGS_EXPLORER_PREFS,
   LOGS_EXPLORER_PREFS_STORAGE_KEY,
+  TIME_RANGES,
   buildFallbackBuckets,
   formatCompactTs,
   formatFullTs,
   formatFullTsFromIso,
+  formatRangeLabel,
+  fromDatetimeLocalValue,
   loadLogsExplorerPrefs,
   saveLogsExplorerPrefs,
+  toDatetimeLocalValue,
+  validateCustomTimeRange,
 } from '../logsExplorerHelpers';
 import {
   MAX_QUERY_HISTORY_ITEMS,
@@ -69,6 +74,8 @@ describe('timezone formatting (useUtc)', () => {
 
   it('formats histogram bucket labels and fallback buckets in UTC when useUtc is true', () => {
     expect(formatBucketTimeLabel(iso, true)).toBe('23:45');
+    expect(formatBucketTimeLabel(iso, true, 86400)).toBe('23:45');
+    expect(formatBucketTimeLabel(iso, true, 86401)).toBe('11-18 23:45');
     expect(formatBucketTimeLabel('bad-ts', true)).toBe('bad-ts');
 
     const startMs = Date.parse('2026-11-18T23:00:00.000Z');
@@ -77,6 +84,43 @@ describe('timezone formatting (useUtc)', () => {
     expect(buckets).toHaveLength(48);
     expect(buckets[0].label).toBe('23:00');
     expect(buckets[1].label).toBe('23:01');
+
+    const multiDayStartMs = Date.parse('2026-11-10T00:00:00.000Z');
+    const multiDayEndMs = Date.parse('2026-11-15T00:00:00.000Z');
+    const multiDayBuckets = buildFallbackBuckets([], multiDayStartMs, multiDayEndMs, true);
+    expect(multiDayBuckets[0].label).toBe('11-10 00:00');
+  });
+});
+
+describe('extended multi-day presets and custom time range helpers', () => {
+  it('includes 2d, 5d, 7d, 14d, and 30d presets alongside sub-day presets', () => {
+    expect(TIME_RANGES.map((r) => r.minutes)).toEqual([15, 60, 360, 1440, 2880, 7200, 10080, 20160, 43200]);
+  });
+
+  it('converts between ISO timestamps and datetime-local strings in UTC and validates end > start', () => {
+    const startLocal = toDatetimeLocalValue('2026-11-10T08:30:00.000Z', true);
+    const endLocal = toDatetimeLocalValue('2026-11-15T14:45:00.000Z', true);
+    expect(startLocal).toBe('2026-11-10T08:30');
+    expect(endLocal).toBe('2026-11-15T14:45');
+    expect(fromDatetimeLocalValue(startLocal, true)).toBe('2026-11-10T08:30:00.000Z');
+    expect(fromDatetimeLocalValue('2026-02-30T10:00', true)).toBeNull();
+
+    expect(validateCustomTimeRange(startLocal, endLocal, true)).toEqual({
+      valid: true,
+      startIso: '2026-11-10T08:30:00.000Z',
+      endIso: '2026-11-15T14:45:00.000Z',
+    });
+    expect(validateCustomTimeRange(endLocal, startLocal, true).valid).toBe(false);
+    expect(validateCustomTimeRange(startLocal, startLocal, true).valid).toBe(false);
+    expect(validateCustomTimeRange('', endLocal, true).valid).toBe(false);
+  });
+
+  it('formats preset, multi-day, and custom range labels', () => {
+    expect(formatRangeLabel(7200)).toBe('Last 5 days');
+    expect(formatRangeLabel(4320)).toBe('3d');
+    expect(formatRangeLabel(60, '2026-11-10T08:30:00.000Z', '2026-11-15T14:45:00.000Z', true)).toBe(
+      '11-10 08:30 ~ 11-15 14:45',
+    );
   });
 });
 
@@ -104,12 +148,15 @@ describe('logs explorer display preferences persistence', () => {
 
     storage.setItem(
       LOGS_EXPLORER_PREFS_STORAGE_KEY,
-      JSON.stringify({ rowsPerPage: 999, displayMode: 'invalid', useUtc: true }),
+      JSON.stringify({ rowsPerPage: 999, displayMode: 'invalid', useUtc: true, liveOrder: 'bogus' }),
     );
     expect(loadLogsExplorerPrefs(storage)).toEqual({
       ...DEFAULT_LOGS_EXPLORER_PREFS,
       useUtc: true,
     });
+
+    saveLogsExplorerPrefs({ ...DEFAULT_LOGS_EXPLORER_PREFS, liveOrder: 'oldest-first' }, storage);
+    expect(loadLogsExplorerPrefs(storage).liveOrder).toBe('oldest-first');
   });
 });
 
@@ -178,6 +225,29 @@ describe('query history ring buffer', () => {
     expect(cleared).toEqual([]);
     expect(storage.getItem(QUERY_HISTORY_STORAGE_KEY)).toBeNull();
     expect(loadQueryHistory(storage)).toEqual([]);
+  });
+
+  it('preserves customStartIso and customEndIso in query history entries', () => {
+    const storage = createMemoryStorage();
+    appendQueryHistory(
+      {
+        id: 'custom-1',
+        timestamp: '2026-11-18T10:00:00.000Z',
+        targetKey: 'global:victorialogs',
+        query: 'level:="error"',
+        rangeMinutes: 60,
+        customStartIso: '2026-11-10T08:00:00.000Z',
+        customEndIso: '2026-11-15T12:00:00.000Z',
+        durationMs: 25,
+        count: 10,
+      },
+      storage,
+    );
+
+    const loaded = loadQueryHistory(storage);
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0].customStartIso).toBe('2026-11-10T08:00:00.000Z');
+    expect(loaded[0].customEndIso).toBe('2026-11-15T12:00:00.000Z');
   });
 
   it('handles corrupt JSON or invalid items in storage gracefully', () => {

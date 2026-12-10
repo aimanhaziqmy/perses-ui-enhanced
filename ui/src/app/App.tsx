@@ -77,6 +77,29 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const hasOpenModal = Array.from(document.querySelectorAll('.MuiModal-root:not(.MuiModal-hidden)')).some(
+        (modal) => {
+          const backdrop = modal.querySelector('.MuiBackdrop-root') as HTMLElement | null;
+          const paper = modal.querySelector('.MuiDrawer-paper, .MuiDialog-paper, .MuiPopover-paper') as HTMLElement | null;
+          if (backdrop && backdrop.style.opacity === '0') return false;
+          if (paper && paper.style.opacity === '0') return false;
+          return true;
+        },
+      );
+      if (hasOpenModal) return;
+      setIsFullscreen(false);
+      if (document.fullscreenElement && document.exitFullscreen) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullscreen]);
+
   const toggleFullscreen = useCallback(async () => {
     if (!isFullscreen) {
       setIsFullscreen(true);
@@ -257,7 +280,7 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
         </Drawer>
       )}
 
-      <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+      <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         {!hideChrome && (
           <AppHeader
             activeKey={activeKey}
@@ -273,7 +296,17 @@ export function App({ themeMode, onToggleTheme }: { themeMode: ThemeMode; onTogg
           />
         )}
 
-        <Box component="main" sx={{ flex: 1, p: isEmbedRoute || isFullscreen ? 0 : { xs: 1.5, md: 2 }, minHeight: 0 }}>
+        <Box
+          component="main"
+          sx={{
+            flex: 1,
+            p: isEmbedRoute || isFullscreen ? 0 : { xs: 1.5, md: 2 },
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            ...(isFullscreen ? { height: '100vh' } : {}),
+          }}
+        >
           {isNamespaceScoped && userWorkspaces.length === 0 && (
             <Alert severity="warning" sx={{ mb: 1.5 }}>
               No Kubernetes workspace namespace is assigned to account <strong>{currentUsername}</strong> yet. Metrics and

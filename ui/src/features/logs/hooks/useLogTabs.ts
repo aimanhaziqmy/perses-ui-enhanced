@@ -65,12 +65,29 @@ export function useLogTabs(initialQuery: string, onTabSwitched: () => void) {
     setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, ...patch } : t)));
   };
 
-  const addTab = (initial?: { query?: string; rangeMinutes?: number }) => {
+  const addTab = (initial?: {
+    query?: string;
+    rangeMinutes?: number;
+    customStartIso?: string;
+    customEndIso?: string;
+  }) => {
     const num = tabs.length + 1;
     const id = `q${Date.now()}`;
     const query = initial?.query ?? '*';
     const rangeMinutes = initial?.rangeMinutes ?? 60;
-    setTabs((prev) => [...prev, { id, label: `Query ${num}`, query, rangeMinutes, selectedLevels: [] }]);
+    setTabs((prev) => [
+      ...prev,
+      {
+        id,
+        label: `Query ${num}`,
+        query,
+        rangeMinutes,
+        selectedLevels: [],
+        ...(initial?.customStartIso && initial?.customEndIso
+          ? { customStartIso: initial.customStartIso, customEndIso: initial.customEndIso }
+          : {}),
+      },
+    ]);
     setActiveTabId(id);
     setDebouncedQuery(query);
     onTabSwitched();

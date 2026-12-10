@@ -322,14 +322,23 @@ export async function fetchVictoriaLogsChunked(options: {
     : { entries, count: total, truncatedByMax };
 }
 
-export function formatBucketTimeLabel(tsOrDate: string | Date, useUtc = false): string {
+export function formatBucketTimeLabel(
+  tsOrDate: string | Date,
+  useUtc = false,
+  spanSeconds = 0,
+): string {
   const d = tsOrDate instanceof Date ? tsOrDate : new Date(tsOrDate);
   if (Number.isNaN(d.getTime())) {
     return typeof tsOrDate === 'string' ? tsOrDate : '';
   }
-  const hh = useUtc ? d.getUTCHours() : d.getHours();
-  const min = useUtc ? d.getUTCMinutes() : d.getMinutes();
-  return `${String(hh).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+  const hh = String(useUtc ? d.getUTCHours() : d.getHours()).padStart(2, '0');
+  const min = String(useUtc ? d.getUTCMinutes() : d.getMinutes()).padStart(2, '0');
+  if (spanSeconds > 86400) {
+    const mm = String((useUtc ? d.getUTCMonth() : d.getMonth()) + 1).padStart(2, '0');
+    const dd = String(useUtc ? d.getUTCDate() : d.getDate()).padStart(2, '0');
+    return `${mm}-${dd} ${hh}:${min}`;
+  }
+  return `${hh}:${min}`;
 }
 
 export async function queryVictoriaLogsHits(
@@ -376,6 +385,7 @@ export async function queryVictoriaLogsHits(
     }
   }
 
+  const spanSeconds = Math.max(0, Math.round((new Date(endIso).getTime() - new Date(startIso).getTime()) / 1000)) || 0;
   const sorted = Array.from(bucketsByTs.entries()).sort(([a], [b]) => a.localeCompare(b));
   return sorted.map(([timestamp, count], idx) => {
     const d = new Date(timestamp);
@@ -386,7 +396,7 @@ export async function queryVictoriaLogsHits(
         : new Date(d.getTime() + stepSeconds * 1000);
     const label = Number.isNaN(d.getTime())
       ? timestamp
-      : formatBucketTimeLabel(d, useUtc);
+      : formatBucketTimeLabel(d, useUtc, spanSeconds);
     return {
       timestamp,
       endTimestamp: Number.isNaN(endDate.getTime()) ? timestamp : endDate.toISOString(),
@@ -571,6 +581,7 @@ export async function queryVictoriaLogsFieldHistogram(
     .sort((a, b) => b[1] - a[1])
     .map(([k]) => k);
 
+  const spanSeconds = Math.max(0, Math.round((new Date(endIso).getTime() - new Date(startIso).getTime()) / 1000)) || 0;
   const sorted = Array.from(bucketsByTs.entries()).sort(([a], [b]) => a.localeCompare(b));
   const buckets = sorted.map(([timestamp, groups], idx) => {
     const d = new Date(timestamp);
@@ -581,7 +592,7 @@ export async function queryVictoriaLogsFieldHistogram(
         : new Date(d.getTime() + safeStep * 1000);
     const label = Number.isNaN(d.getTime())
       ? timestamp
-      : formatBucketTimeLabel(d, useUtc);
+      : formatBucketTimeLabel(d, useUtc, spanSeconds);
     const count = Object.values(groups).reduce((sum, n) => sum + n, 0);
     return {
       timestamp,
@@ -730,6 +741,7 @@ export async function queryVictoriaLogsLevelHistogram(
           });
         }
 
+        const spanSeconds = Math.max(0, Math.round((endMs - startMs) / 1000)) || 0;
         const buckets: VictoriaLogHitBucket[] = [];
         for (let slot = alignedStart; slot <= endMs; slot += stepMs) {
           const d = new Date(slot);
@@ -740,7 +752,7 @@ export async function queryVictoriaLogsLevelHistogram(
           buckets.push({
             timestamp: new Date(Math.max(startMs, slot)).toISOString(),
             endTimestamp: dEnd.toISOString(),
-            label: formatBucketTimeLabel(d, useUtc),
+            label: formatBucketTimeLabel(d, useUtc, spanSeconds),
             count,
             counts,
           });

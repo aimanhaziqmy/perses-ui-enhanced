@@ -118,11 +118,23 @@ export function useLogsQueryState({
       targetKey: selectedTargetKey,
       query: debouncedQuery,
       rangeMinutes,
+      customStartIso,
+      customEndIso,
       durationMs: logsResult.durationMs,
       count: logsResult.entries.length,
     });
     setHistoryEntries(next);
-  }, [liveMode, logsResult, cursorStack.length, selectedTargetKey, debouncedQuery, rangeMinutes, setHistoryEntries]);
+  }, [
+    liveMode,
+    logsResult,
+    cursorStack.length,
+    selectedTargetKey,
+    debouncedQuery,
+    rangeMinutes,
+    customStartIso,
+    customEndIso,
+    setHistoryEntries,
+  ]);
 
   const { data: groupHistogramData } = useQuery<
     { buckets: VictoriaLogGroupHitBucket[]; seriesKeys: string[] },
@@ -194,6 +206,7 @@ export function useLogsQueryState({
         activeTarget!,
         selectedLevels,
         signal,
+        useUtc,
       ),
     enabled: Boolean(activeTarget),
     retry: false,

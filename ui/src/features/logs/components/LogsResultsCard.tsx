@@ -6,6 +6,7 @@ import ArrowRight from 'mdi-material-ui/ArrowRight';
 import type React from 'react';
 
 import type { DatasourceTarget } from '@/lib/api/datasources';
+import type { LiveLogOrder } from '@/lib/api/explorerDefaults';
 import type { ExportFormat } from '@/lib/export/exportRecords';
 import type { NormalizedLogEntry } from '../api/logDatasource';
 import type { DiscoveredFieldInfo } from '../fieldDiscovery';
@@ -44,6 +45,9 @@ export interface LogsResultsCardProps {
   onChangeShowLogTime: (checked: boolean) => void;
   useUtc: boolean;
   liveMode: boolean;
+  liveOrder: LiveLogOrder;
+  onChangeLiveOrder: (order: LiveLogOrder) => void;
+  queuedCount: number;
   loadingLogs: boolean;
   fetchingLogs: boolean;
   durationMs: number;
@@ -73,6 +77,10 @@ export interface LogsResultsCardProps {
   onChangePage: (page: number) => void;
   rowsPerPage: number;
   onChangeRowsPerPage: (rowsPerPage: number) => void;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+  showQueryBarInFullscreen?: boolean;
+  onToggleQueryBarInFullscreen?: () => void;
 }
 
 export function LogsResultsCard(props: LogsResultsCardProps) {
@@ -107,6 +115,9 @@ export function LogsResultsCard(props: LogsResultsCardProps) {
     onChangeShowLogTime,
     useUtc,
     liveMode,
+    liveOrder,
+    onChangeLiveOrder,
+    queuedCount,
     loadingLogs,
     fetchingLogs,
     durationMs,
@@ -136,10 +147,14 @@ export function LogsResultsCard(props: LogsResultsCardProps) {
     onChangePage,
     rowsPerPage,
     onChangeRowsPerPage,
+    isFullscreen = false,
+    onToggleFullscreen,
+    showQueryBarInFullscreen = false,
+    onToggleQueryBarInFullscreen,
   } = props;
 
   return (
-    <Card>
+    <Card sx={isFullscreen ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : undefined}>
       <LogsResultsToolbar
         fieldsSidebarOpen={fieldsSidebarOpen}
         onToggleFieldsSidebar={onToggleFieldsSidebar}
@@ -156,6 +171,9 @@ export function LogsResultsCard(props: LogsResultsCardProps) {
         showLogTime={showLogTime}
         onChangeShowLogTime={onChangeShowLogTime}
         liveMode={liveMode}
+        liveOrder={liveOrder}
+        onChangeLiveOrder={onChangeLiveOrder}
+        queuedCount={queuedCount}
         entriesCount={entries.length}
         autoScroll={autoScroll}
         onResumeLiveScroll={onResumeLiveScroll}
@@ -169,11 +187,20 @@ export function LogsResultsCard(props: LogsResultsCardProps) {
         onCloseExportMenu={onCloseExportMenu}
         onCancelExport={onCancelExport}
         onExportLogs={onExportLogs}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={onToggleFullscreen}
+        showQueryBarInFullscreen={showQueryBarInFullscreen}
+        onToggleQueryBarInFullscreen={onToggleQueryBarInFullscreen}
       />
 
-      <Stack direction={{ xs: 'column', md: 'row' }} alignItems="stretch">
+      <Stack
+        direction={{ xs: 'column', md: 'row' }}
+        alignItems="stretch"
+        sx={isFullscreen ? { flex: 1, minHeight: 0, overflow: 'hidden' } : undefined}
+      >
         <LogsFieldsSidebar
           open={fieldsSidebarOpen}
+          isFullscreen={isFullscreen}
           onToggleOpen={onToggleFieldsSidebar}
           coreFields={coreFields}
           contextFields={contextFields}
@@ -190,9 +217,12 @@ export function LogsResultsCard(props: LogsResultsCardProps) {
           onIncludeFilter={onIncludeFilter}
           onExcludeFilter={onExcludeFilter}
         />
-        <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+        <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           <LogsStreamViews
             liveMode={liveMode}
+            liveOrder={liveOrder}
+            queuedCount={queuedCount}
+            isFullscreen={isFullscreen}
             loadingLogs={loadingLogs}
             activeTargetName={activeTarget.name}
             effectiveQuery={effectiveQuery}
@@ -221,6 +251,7 @@ export function LogsResultsCard(props: LogsResultsCardProps) {
       {!liveMode && (
         <Box
           sx={{
+            flexShrink: 0,
             px: 2,
             py: 0.5,
             borderTop: `1px solid ${muiTheme.palette.surface.borderSubtle}`,

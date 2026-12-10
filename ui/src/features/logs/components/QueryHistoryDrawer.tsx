@@ -12,16 +12,9 @@ import { useTheme } from '@mui/material/styles';
 import Close from 'mdi-material-ui/Close';
 import { useMemo, useState } from 'react';
 
-import { TIME_RANGES, formatCompactTs } from '../logsExplorerHelpers';
+import { formatCompactTs, formatRangeLabel } from '../logsExplorerHelpers';
 import type { QueryHistoryEntry } from '../queryHistory';
 import { filterQueryHistory } from '../queryHistory';
-
-function formatRangeLabel(minutes: number): string {
-  const preset = TIME_RANGES.find((r) => r.minutes === minutes);
-  if (preset) return preset.label;
-  if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60}h`;
-  return `${minutes}m`;
-}
 
 export interface QueryHistoryDrawerProps {
   open: boolean;
@@ -155,7 +148,7 @@ export function QueryHistoryDrawer({
                       <Chip
                         size="small"
                         variant="outlined"
-                        label={formatRangeLabel(item.rangeMinutes)}
+                        label={formatRangeLabel(item.rangeMinutes, item.customStartIso, item.customEndIso, useUtc)}
                         sx={{ height: 18, fontSize: 10.5 }}
                       />
                       <Typography variant="caption" color="text.secondary" sx={{ fontSize: 11 }}>

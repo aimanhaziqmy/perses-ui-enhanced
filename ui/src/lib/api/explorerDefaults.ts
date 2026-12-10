@@ -101,6 +101,8 @@ export async function saveExplorerDefaultsConfig(cfg: ExplorerDefaultsConfig): P
   );
 }
 
+export type LiveLogOrder = 'newest-first' | 'oldest-first';
+
 export interface LogsExplorerPrefs {
   useUtc: boolean;
   displayMode: 'original' | 'table';
@@ -112,6 +114,7 @@ export interface LogsExplorerPrefs {
   showChart: boolean;
   histogramGroupBy: HistogramGroupBy;
   fieldsSidebarOpen?: boolean;
+  liveOrder?: LiveLogOrder;
 }
 
 export const LOGS_EXPLORER_PREFS_STORAGE_KEY = 'perses_logs_explorer_prefs_v1';
@@ -197,6 +200,11 @@ export function loadLogsExplorerPrefs(
       nextPrefs.fieldsSidebarOpen = parsed.fieldsSidebarOpen;
     } else if (basePrefs.fieldsSidebarOpen !== undefined) {
       nextPrefs.fieldsSidebarOpen = basePrefs.fieldsSidebarOpen;
+    }
+    if (parsed.liveOrder === 'newest-first' || parsed.liveOrder === 'oldest-first') {
+      nextPrefs.liveOrder = parsed.liveOrder;
+    } else if (basePrefs.liveOrder !== undefined) {
+      nextPrefs.liveOrder = basePrefs.liveOrder;
     }
     return nextPrefs;
   } catch {

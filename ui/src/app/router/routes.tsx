@@ -159,6 +159,8 @@ export function AppRoutes({
             <LogsExplorerView
               initialQuery={logsInitialQuery}
               lockedNamespace={workspaceContext.namespace || undefined}
+              isFullscreen={isFullscreen}
+              onToggleFullscreen={onToggleFullscreen}
             />
           </RouteView>
         }

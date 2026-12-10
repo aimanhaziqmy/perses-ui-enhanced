@@ -7,6 +7,8 @@ export interface QueryHistoryEntry {
   targetKey: string;
   query: string;
   rangeMinutes: number;
+  customStartIso?: string;
+  customEndIso?: string;
   durationMs: number;
   count: number;
 }
@@ -15,6 +17,8 @@ export interface AppendQueryHistoryInput {
   targetKey: string;
   query: string;
   rangeMinutes: number;
+  customStartIso?: string;
+  customEndIso?: string;
   durationMs: number;
   count: number;
   timestamp?: string;
@@ -37,6 +41,8 @@ function isValidEntry(item: unknown): item is QueryHistoryEntry {
     typeof obj.query === 'string' &&
     typeof obj.rangeMinutes === 'number' &&
     Number.isFinite(obj.rangeMinutes) &&
+    (obj.customStartIso === undefined || typeof obj.customStartIso === 'string') &&
+    (obj.customEndIso === undefined || typeof obj.customEndIso === 'string') &&
     typeof obj.durationMs === 'number' &&
     Number.isFinite(obj.durationMs) &&
     typeof obj.count === 'number' &&
@@ -69,6 +75,9 @@ export function appendQueryHistory(
     targetKey: input.targetKey,
     query: input.query.trim() || '*',
     rangeMinutes: input.rangeMinutes,
+    ...(input.customStartIso && input.customEndIso
+      ? { customStartIso: input.customStartIso, customEndIso: input.customEndIso }
+      : {}),
     durationMs: Math.max(0, Math.round(input.durationMs)),
     count: Math.max(0, Math.round(input.count)),
   };

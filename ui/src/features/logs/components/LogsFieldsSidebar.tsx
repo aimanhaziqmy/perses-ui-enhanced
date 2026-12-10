@@ -33,6 +33,7 @@ import { computeBatchFieldValues, mergeFieldValues } from '../fieldDiscovery';
 
 export interface LogsFieldsSidebarProps {
   open: boolean;
+  isFullscreen?: boolean;
   onToggleOpen: () => void;
   coreFields: DiscoveredFieldInfo[];
   contextFields: DiscoveredFieldInfo[];
@@ -262,6 +263,7 @@ function FieldRow({
 
 export function LogsFieldsSidebar({
   open,
+  isFullscreen = false,
   onToggleOpen,
   coreFields,
   contextFields,
@@ -349,7 +351,8 @@ export function LogsFieldsSidebar({
         bgcolor: theme.palette.surface.bgSurface,
         display: 'flex',
         flexDirection: 'column',
-        maxHeight: { xs: 320, md: 580 },
+        maxHeight: isFullscreen ? { xs: 240, md: 'none' } : { xs: 320, md: 580 },
+        ...(isFullscreen ? { height: { md: '100%' }, minHeight: 0 } : {}),
       }}
     >
       <Stack
